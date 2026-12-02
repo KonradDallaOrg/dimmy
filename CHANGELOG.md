@@ -6,6 +6,153 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.15] - 2026-12-02
+
+### Added
+
+- Kimi Code as an LLM and recap backend for people with a Kimi membership:
+  through the local `kimi` CLI (driven over ACP with the prompt on stdin,
+  because `kimi -p` takes the prompt only as an argument) or with a
+  membership API key. On Windows the CLI needs Git for Windows; the connect
+  wizard installs it. Personal interactive use only, per Kimi's terms.
+- Kimi Work integration: Dimmy installs itself as a personal plugin (and as
+  `dimmy-mcp` in `~/.kimi-code/mcp.json` for Kimi Code), so Kimi can read
+  your meetings. A meeting has an "Open in Kimi Code" button; Kimi Code
+  Desktop has a connect wizard on Windows and macOS. K3.1 Pro is in the
+  model catalog.
+- Telegram voice notes can be transcribed. They are Opus in Ogg, and the
+  Symphonia build had no Opus decoder, so every voice note failed with
+  "unsupported codec" on every OS; `symphonia-adapter-libopus` adds it.
+- "Accent" pill border style: the outline and recording glow take the
+  accent colour picked in Windows or macOS, and follow a change made while
+  Dimmy runs.
+- The dock zones are drawn while the pill is dragged (Windows and macOS).
+- The licence and third-party notices open in a resizable window, laid out
+  natively from blocks the core provides.
+- One shortcut recorder for Settings, the wizards and onboarding on both
+  platforms: keys appear as they are pressed, with live validity, conflict
+  and system-taken warnings. The rules live in the core.
+- While sales are closed, the licence page turns each plan button into
+  "I'd buy this"; a dialog with email and an explicit consent box sends the
+  interest to the licence server.
+- Windows native crash dumps: a crash inside whisper.cpp, ggml, onnxruntime
+  or a driver raised no Rust panic and left only a WER entry. A chained
+  unhandled-exception filter now writes a small minidump (pointer values
+  and module names only, no heap, no folders), sent at the next launch when
+  crash reports are on.
+- After a crash with crash reports off, Dimmy asks once whether to send
+  that one report (Send, Don't send, Always send). macOS NSExceptions,
+  fatal signals and hangs, and Windows host exceptions and UI hangs, now
+  reach Sentry under the same consent.
+
+### Changed
+
+- Claude Code subscription rewrites are about twice as fast. `claude
+  --print` loaded the user's own CLAUDE.md, plugins, hooks and MCP servers
+  into every call (about 44k input tokens for one dictation against 4k
+  without them, 7.5 to 11 s against 3 to 5 s on Haiku 4.5) and saved every
+  dictation in the user's `claude --resume` history; calls now run with an
+  empty tool and settings set. Extended thinking, on by default in Claude
+  Code, is off for dictation rewrites (12 of 13 dictations carried a
+  thinking block). The CLI is started at hotkey-down, and the text is
+  pasted on the result line instead of after the CLI shuts down (about
+  0.85 s start and 0.75 s shutdown per call, measured).
+- The local dictation model loads in the background right after start, on
+  every host. On Windows nothing called the Parakeet warmup, so the first
+  dictation after a start waited about 5 s for the model.
+- The pill docks only when dropped within about 45 points of an edge. The
+  snap zone was 200 px from the window centre and up to 380 px around an
+  edge middle, in physical pixels without DPI scaling, so the pill jumped
+  to an edge from well inside the screen.
+- Windows toasts are Windows 11 style cards (acrylic, system corners, up
+  to four lines) and never take the keyboard focus. They opened with
+  Activate(), so the dictionary hotkey and command mode stole the focus
+  from the app the user was typing in.
+- An imported WAV is saved as Ogg like a recorded meeting, and every other
+  imported file keeps its own extension. Files outside the track list were
+  copied as `audio.wav`, so the player opened Opus or WebM bytes as a WAV
+  and played nothing.
+
+### Fixed
+
+- A shortcut the hook cannot bind (a lone F key, which the 0.7.13 recorder
+  let through) asserted inside `dimmy_hotkey_set`, aborted the app, and
+  aborted it again on every launch because the value was saved. It is now
+  replaced at load and refused at the boundary.
+- Windows: opening Settings could end the app. A button Padding pointed at
+  a Double resource, and WinUI only fails when it builds the window.
+- Windows: after switching to toggle mode in Settings, every dictation
+  stopped at once and came out empty. HotkeyService kept its own copy of
+  the mode, set in five places, and the Settings auto-save did not update
+  it.
+- Windows: the area around the pill took clicks meant for the app under
+  it. The pill window is several times larger than the pill; its region is
+  now cut to the pill and its glow.
+- API keys were lost for good when the Windows user name or the host name
+  changed. `keys.enc` is keyed off both; entries that failed the MAC were
+  skipped at load and dropped at the next save. They are now kept as raw
+  ciphertext and written back unchanged.
+- Settings could reset to defaults. Windows: an unreadable `config.json`
+  left the Settings view model at defaults and the auto-save sent them to
+  the core as the user's config; saves are now skipped after a failed
+  load. Core: `config.json` was written in place, so a crash mid-write left
+  a truncated file; it is now written to a temp file, fsynced and renamed.
+- A refunded, withdrawn or deactivated licence kept working until the
+  token expired, because a refused `/api/refresh` kept the old token. The
+  server's definitive answers now remove it; network errors still fall back
+  to the offline grace. A missing or future last-online timestamp no longer
+  reads as 0 days offline.
+- macOS: History showed empty once one long meeting was in it. 200 rows
+  were read into a 64 KB buffer, the core truncated the JSON and the parse
+  failed. The buffer is 4 MB, as on Windows.
+- A meeting started while another was still in its speaker pass or recap
+  could not be stopped. The one-stop-at-a-time guard stayed taken through
+  the recap; it is now released when the core stop returns.
+- Call detection: declining the recording consent silenced auto-detect
+  until a meeting was started and stopped by hand, and then held back
+  every call from that app for 30 minutes. Declining now means "not this
+  call" only.
+- macOS Parakeet: a dictation under one second ("ok, invia") failed with
+  "Transcription failed". FluidAudio refuses fewer than 16000 samples; short
+  audio is now padded with trailing silence to 1.5 s (1.0 s still lost
+  words in a test on four cuts).
+- A cancelled dictation left its live streamer (Nemotron, Deepgram, OpenAI)
+  running, and it typed into every later dictation: after two cancels each
+  word came out three times. Cancel and every new start retire it, and live
+  text carries its dictation number.
+- macOS: "Generating recap..." could stay forever when the connection
+  dropped mid-recap; every stream reader now sends its end on every exit.
+- Three failures were silent: a pause marker the transcription queue had no
+  room for was dropped (the recap read the gap as continuous talk), the
+  sticky GPU-to-CPU fallback ran 10 to 30 times slower without a word, and
+  a realtime socket that failed mid-dictation kept only the partial live
+  text. The stop now transcribes the whole recording in batch and says so.
+- A streaming stop could hang forever on a server that accepted the
+  connection and never answered; connect, send and join are now bounded.
+  The claude, codex and gemini runners could block on a full pipe, and on
+  Windows killing the npm shim left node running.
+- A blank style field from a host aborted the app at the next save; blank
+  values now become the default at the boundary.
+- Windows: jumping the scroll bar of the licence notices ended the app
+  (LayoutCycleException in ItemsRepeater).
+- Windows: "Never" on the call nudge was undone by an open Settings
+  window, which saved its stale exclusion list.
+- Windows: a jump-list or taskbar command sent while the command pipe
+  re-armed was lost.
+- Windows: the Claude Desktop install and app rules failed for a
+  non-ASCII install path or process name (ANSI marshalling).
+- The meeting Done view again shows "audio incomplete" and, on Windows, the
+  button to the recap settings when the settings can fix the failure.
+
+### Security
+
+- Claude Desktop / Kimi MCP bridge: a meeting id such as `C:x` or
+  `id:stream` passed validation and could name a file outside the meetings
+  folder on Windows. Ids are now an allowlist and the joined path must be a
+  direct child of the meetings folder.
+
+## [0.7.14] - 2026-11-10
+
 ### Fixed
 
 - Windows meetings keep recording both sides when you switch the
@@ -53,43 +200,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The 99 euro plan was labelled "Lifetime" while it lasts 1095 days.
 - Windows: pill window sizes were not scaled by monitor DPI, which clipped the
   tip at 125 to 150%.
-
-### Added
-
-- Terms of Service acceptance in onboarding, and a once-per-launch prompt for
-  installs that accepted an older version or none.
-- About: AGPL notice, versioned source link, licence and third-party notices.
-- Statistics and crash-report consent dialog, two equal answers.
-- Pill redesign on Windows and Mac, with snap to corners and edge middles and a
-  vertical layout on the sides.
-- Meeting notes visible and editable while recording.
-- Nemotron (NVIDIA Nemotron 3.5 ASR Streaming 0.6B) as a fifth local speech
-  engine. Dictation types as you speak, whole words at a time, and corrects a
-  word it just typed when it hears it better. The language is detected on its
-  own, so meetings that mix Italian and English no longer turn the English into
-  made-up Italian. Runs on the CPU (Windows, Linux), on NVIDIA GPUs (CUDA) and
-  on Apple silicon (Metal); downloaded from Settings (about 850 MB plus the
-  engine), not bundled.
-- Meetings with Nemotron write the transcript while you talk, with
-  "Speaker N" labels for the other people on the call. If the computer cannot
-  keep up with live speakers, they are switched off and labelled when the
-  meeting ends. When the live labels cover the whole meeting, the second
-  speaker pass is skipped.
-- Meetings with Nemotron show the sentence as it is being said and close it at
-  the pause, instead of writing everything when the meeting stops. With a GPU
-  the transcript and the speakers are ready the moment you stop.
-- Optional full-precision Nemotron model for machines with a GPU.
-
-### Changed
-
-- Meeting window layout: speaker names on the waveform lanes, collapsible
-  waveform and recap, a list you can hide.
-- Windows mic list starts with System default.
-
-## [0.7.14] - 2026-10-23
-
-### Fixed
-
 - File load decoded the whole file into one Vec (interleaved, so stereo
   doubled it), copied it to mono, through the highpass, then copied every
   30 s chunk out before transcribing the first: a 4.4 h stereo m4a at 48 kHz
@@ -118,8 +228,39 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   official Jinja template with jinja2. `<|end|>`, `<turn|>` and `<|turn>`
   join the stop markers.
 
+### Added
+
+- Terms of Service acceptance in onboarding, and a once-per-launch prompt for
+  installs that accepted an older version or none.
+- About: AGPL notice, versioned source link, licence and third-party notices.
+- Statistics and crash-report consent dialog, two equal answers.
+- Pill redesign on Windows and Mac, with snap to corners and edge middles and a
+  vertical layout on the sides.
+- Meeting notes visible and editable while recording.
+- Nemotron (NVIDIA Nemotron 3.5 ASR Streaming 0.6B) as a fifth local speech
+  engine. Dictation types as you speak, whole words at a time, and corrects a
+  word it just typed when it hears it better. The language is detected on its
+  own, so meetings that mix Italian and English no longer turn the English into
+  made-up Italian. Runs on the CPU (Windows, Linux), on NVIDIA GPUs (CUDA) and
+  on Apple silicon (Metal); downloaded from Settings (about 850 MB plus the
+  engine), not bundled.
+- Meetings with Nemotron write the transcript while you talk, with
+  "Speaker N" labels for the other people on the call. If the computer cannot
+  keep up with live speakers, they are switched off and labelled when the
+  meeting ends. When the live labels cover the whole meeting, the second
+  speaker pass is skipped.
+- Meetings with Nemotron show the sentence as it is being said and close it at
+  the pause, instead of writing everything when the meeting stops. With a GPU
+  the transcript and the speakers are ready the moment you stop.
+- Optional full-precision Nemotron model for machines with a GPU.
+- file_load_bench: old vs streamed memory and time on one file, or a streamed
+  transcription with live progress.
+
 ### Changed
 
+- Meeting window layout: speaker names on the waveform lanes, collapsible
+  waveform and recap, a list you can hide.
+- Windows mic list starts with System default.
 - Local enhancement prompt: LOCAL_ROLE ("transcript cleanup engine ... the
   speaker is never talking to you") opens the system prompt, and the user
   turn is `<transcript>...</transcript>` followed by the task, the layout of
@@ -133,11 +274,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - DEFAULT_LLM_MODEL is gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf. Phi-4 Mini held it
   since 2026-05-18, chosen while every model was prompted in ChatML. Existing
   configs keep their model.
-
-### Added
-
-- file_load_bench: old vs streamed memory and time on one file, or a streamed
-  transcription with live progress.
 
 ## [0.7.13] - 2026-10-20
 
