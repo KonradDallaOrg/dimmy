@@ -44,6 +44,14 @@ public static class Program
             VelopackApp.Build().Run();
             LogStage("VelopackApp.Run returned");
 
+            var missing = Helpers.NativeDependencyCheck.Find();
+            if (missing is not null)
+            {
+                LogStage($"native dependency unusable: {missing.Value.Detail}");
+                Helpers.NativeDependencyCheck.ShowDialog(missing.Value.Kind);
+                return;
+            }
+
             WinRT.ComWrappersSupport.InitializeComWrappers();
             LogStage("ComWrappers initialized");
 
