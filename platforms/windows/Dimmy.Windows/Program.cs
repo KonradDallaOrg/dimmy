@@ -44,11 +44,11 @@ public static class Program
             VelopackApp.Build().Run();
             LogStage("VelopackApp.Run returned");
 
-            var vcProblem = Helpers.VcRuntimeCheck.Problem();
-            if (vcProblem is not null)
+            var missing = Helpers.NativeDependencyCheck.Find();
+            if (missing is not null)
             {
-                LogStage($"VC++ runtime unusable: {vcProblem}");
-                Helpers.VcRuntimeCheck.ShowDownloadDialog();
+                LogStage($"native dependency unusable: {missing.Value.Detail}");
+                Helpers.NativeDependencyCheck.ShowDialog(missing.Value.Kind);
                 return;
             }
 
