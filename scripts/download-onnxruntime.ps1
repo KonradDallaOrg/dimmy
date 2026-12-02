@@ -4,28 +4,32 @@
     Download + extract a pinned onnxruntime native binary into core/target.
 
 .DESCRIPTION
-    Fetches onnxruntime-win-x64-<ver>.zip from GitHub releases (microsoft/onnxruntime),
-    caches it under $env:LOCALAPPDATA\onnxruntime, and extracts to a known path that
-    the .csproj CopyOrtDll target reads from.
+    Fetches Microsoft's official Microsoft.ML.OnnxRuntime NuGet package, checks
+    its SHA-256, caches it under $env:LOCALAPPDATA\onnxruntime, and extracts the
+    win-x64 native DLLs to core/target/onnxruntime-win-x64-<ver>/lib, the path
+    the .csproj CopyOrtDll target and the release workflows read from.
+
+    NuGet, not GitHub releases: github.com/microsoft/onnxruntime started
+    answering 404 on 2026-12-02 and broke every build. The DLLs in the NuGet
+    package are byte-identical to the ones in the old GitHub zip (checked).
 
     Pin version MUST match the ort crate's bundled-version constant. ort 2.0.0-rc.10
-    targets onnxruntime 1.22.0 — bumping ort = bumping this script.
+    targets onnxruntime 1.22.0 — bumping ort = bumping this script and its hash.
 
     Idempotent: skips download + extract when the destination DLL already exists.
     Safe to call from local dev and from CI (cache dir survives across runs).
-
-.PARAMETER Version
-    Pinned onnxruntime version. Default 1.22.0 (ort 2.0.0-rc.10).
 
 .PARAMETER Force
     Re-download even if cached.
 #>
 param(
-    [string]$Version = "1.22.0",
     [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
+
+$Version = "1.22.0"
+$NupkgSha256 = "d571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a"
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $targetDir = Join-Path $repoRoot "core\target\onnxruntime-win-x64-$Version"
@@ -40,30 +44,59 @@ if ((Test-Path $dllPath) -and -not $Force) {
 $cacheDir = Join-Path $env:LOCALAPPDATA "onnxruntime"
 New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
 
-$zipName = "onnxruntime-win-x64-$Version.zip"
-$zipPath = Join-Path $cacheDir $zipName
+$pkgPath = Join-Path $cacheDir "microsoft.ml.onnxruntime.$Version.nupkg"
 
-if (-not (Test-Path $zipPath) -or $Force) {
-    $url = "https://github.com/microsoft/onnxruntime/releases/download/v$Version/$zipName"
-    Write-Host "[ort] downloading $url" -ForegroundColor Cyan
-    # Use TLS 1.2 explicitly — Windows PowerShell 5.1 default sometimes
-    # negotiates TLS 1.0 against GitHub which now refuses it.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+function Get-Sha256([string]$path) {
+    (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLowerInvariant()
 }
 
-# Extract to core/target/onnxruntime-win-x64-<ver>/. The zip contains a
-# top-level dir already (onnxruntime-win-x64-<ver>/), so extract one level up.
-$extractRoot = Join-Path $repoRoot "core\target"
+if ((Test-Path $pkgPath) -and ((Get-Sha256 $pkgPath) -ne $NupkgSha256)) {
+    Write-Host "[ort] cached package has the wrong hash, downloading again" -ForegroundColor Yellow
+    Remove-Item -Force $pkgPath
+}
+
+if (-not (Test-Path $pkgPath) -or $Force) {
+    $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$Version/microsoft.ml.onnxruntime.$Version.nupkg"
+    Write-Host "[ort] downloading $url" -ForegroundColor Cyan
+    # Windows PowerShell 5.1 can default to TLS 1.0, which the server refuses.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $partPath = "$pkgPath.part"
+    Invoke-WebRequest -Uri $url -OutFile $partPath -UseBasicParsing
+    $actual = Get-Sha256 $partPath
+    if ($actual -ne $NupkgSha256) {
+        Remove-Item -Force $partPath
+        Write-Error "onnxruntime package hash mismatch: expected $NupkgSha256, got $actual"
+        exit 1
+    }
+    Move-Item -Force $partPath $pkgPath
+}
+
 if (Test-Path $targetDir) {
     Remove-Item -Recurse -Force $targetDir
 }
-Write-Host "[ort] extracting to $targetDir" -ForegroundColor Cyan
-Expand-Archive -Path $zipPath -DestinationPath $extractRoot -Force
+New-Item -ItemType Directory -Force -Path $libDir | Out-Null
+Write-Host "[ort] extracting to $libDir" -ForegroundColor Cyan
 
-if (-not (Test-Path $dllPath)) {
-    Write-Error "expected DLL not found after extract: $dllPath"
-    exit 1
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($pkgPath)
+try {
+    foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+        $entry = $zip.GetEntry("runtimes/win-x64/native/$name")
+        if ($null -eq $entry) {
+            Write-Error "runtimes/win-x64/native/$name missing from the onnxruntime package"
+            exit 1
+        }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $libDir $name), $true)
+    }
+} finally {
+    $zip.Dispose()
+}
+
+foreach ($name in @("onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+    if (-not (Test-Path (Join-Path $libDir $name))) {
+        Write-Error "expected DLL not found after extract: $libDir\$name"
+        exit 1
+    }
 }
 
 $sizeMB = [math]::Round((Get-Item $dllPath).Length / 1MB, 1)
