@@ -44,6 +44,14 @@ public static class Program
             VelopackApp.Build().Run();
             LogStage("VelopackApp.Run returned");
 
+            var vcProblem = Helpers.VcRuntimeCheck.Problem();
+            if (vcProblem is not null)
+            {
+                LogStage($"VC++ runtime unusable: {vcProblem}");
+                Helpers.VcRuntimeCheck.ShowDownloadDialog();
+                return;
+            }
+
             WinRT.ComWrappersSupport.InitializeComWrappers();
             LogStage("ComWrappers initialized");
 
