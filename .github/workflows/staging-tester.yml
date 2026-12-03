@@ -114,7 +114,7 @@ jobs:
 
       - name: Create GitHub Release
         id: create
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           name: "Dimmy ${{ steps.version.outputs.version }} (staging)"
@@ -530,7 +530,7 @@ jobs:
           xcrun stapler validate "$DMG"
 
       - name: Upload DMG
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           files: platforms/macos/build/Dimmy-Staging-macos-arm64.dmg
@@ -565,7 +565,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Install CMake & Ninja
-        uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
+        uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
 
       - name: Install VS 2026 BuildTools side-by-side (MSVC 14.50+)
         shell: pwsh
@@ -949,7 +949,7 @@ jobs:
         run: Get-ChildItem platforms/windows/velopack-output/ | Format-Table Name, Length
 
       - name: Upload to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           fail_on_unmatched_files: true
