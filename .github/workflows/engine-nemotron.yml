@@ -191,7 +191,7 @@ jobs:
           test "$(git -C llama.cpp rev-parse HEAD)" = "$LLAMA_COMMIT"
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y build-essential ninja-build pkg-config
-      - uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
+      - uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
       - name: Install the CUDA toolkit
         if: matrix.backend == 'cuda'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
