@@ -485,9 +485,9 @@ struct MacLicensePage: View {
                 alert.informativeText =
                     "You're already subscribed (current: \(currentTier?.capitalized ?? "")).\n\n" +
                     "Switching to \(tier.capitalized) mutates your existing subscription:\n\n" +
-                    "• No new payment now, Stripe reuses your saved card.\n" +
-                    "• Stripe issues a prorated invoice on the next billing date " +
-                    "(credit for unused days of the old plan, debit for the new one).\n" +
+                    "• The new plan starts today, and today becomes your billing date.\n" +
+                    "• Stripe charges your saved card today for the new plan, minus a credit " +
+                    "for the unused days of the old one. A credit left over lowers your next invoices.\n" +
                     "• No magic-link email, your license stays active, just the tier changes."
                 alert.alertStyle = .informational
                 alert.addButton(withTitle: "Switch to \(tier.capitalized)")

@@ -6,6 +6,40 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.16] - 2026-12-23
+
+### Added
+
+- Hang reports carry the UI thread's stack (`telemetry/ui_stack.rs`). The
+  watchdog runs on its own thread and sent no frames, so every freeze was the
+  same Sentry issue. The core stops the UI thread for one memory copy and
+  walks the copy; nothing allocates or locks while it is stopped.
+- Windows checks for the VC++ runtime and the Vulkan loader before WinUI
+  starts. `dimmy_lib.dll` imports both, and without them it could not load,
+  so Dimmy ended with no message and no report.
+
+### Changed
+
+- Terms version 2026-11-11: the app asks for acceptance once more. The
+  monthly / annual switch says that Stripe charges the same day, because a
+  change of interval resets the billing date.
+
+### Fixed
+
+- A microphone stream that failed to open during a device switch was not
+  tried again until the next device event. It is retried after 2 s, 4 s, then
+  every 8 s, and the user is told after three failures.
+- One segment with a byte that is not UTF-8 made whisper refuse the whole
+  window. The byte is dropped.
+- The licence was refreshed once at launch on Windows, never on macOS, and
+  not at all when `Expired`, so a renewed subscriber stayed locked out. Both
+  hosts ask every 6 hours, `Expired` included.
+- `dimmy.log` held the first 200 characters of dictations and local LLM
+  output, and custom dictionary words. It holds lengths. `error.gpu_crash`
+  sent the model path, which names the account; it sends the call only.
+- "Empty transcription" is no longer reported to Sentry as an error, and the
+  loopback rate canary restarts after a pause instead of averaging it in.
+
 ## [0.7.15] - 2026-12-02
 
 ### Added

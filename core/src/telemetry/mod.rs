@@ -26,6 +26,7 @@ pub mod identity;
 pub mod report;
 pub mod sanitize;
 pub mod sentry_pipeline;
+pub mod ui_stack;
 
 pub use events::Event;
 pub use report::{report, Subsystem};
@@ -146,6 +147,12 @@ pub fn capture_host_exception(
     fatal: bool,
 ) -> i32 {
     sentry_pipeline::capture_host_exception(host, source, exception_type, frames, fatal)
+}
+
+/// Report a UI thread that stopped answering. See
+/// `sentry_pipeline::capture_ui_hang`.
+pub fn capture_ui_hang(host: &str) -> i32 {
+    sentry_pipeline::capture_ui_hang(host)
 }
 
 /// Block until queued crash reports are sent (2 s cap). Call this from

@@ -312,6 +312,14 @@ int32_t dimmy_telemetry_capture_host_exception(const char * _Nonnull host,
                                                const char * _Nullable frames,
                                                int32_t fatal);
 
+/// Call once ON the main thread at launch: the thread whose stack
+/// `dimmy_telemetry_capture_ui_hang` reports.
+void dimmy_telemetry_register_ui_thread(void);
+
+/// The main thread has not answered for 5 s: report its stack to Sentry
+/// (crash-report consent only). Same return codes as above.
+int32_t dimmy_telemetry_capture_ui_hang(const char * _Nonnull host);
+
 // ── Autostart ──────────────────────────────────────────────────────
 
 int32_t dimmy_autostart_is_enabled(void);

@@ -501,6 +501,8 @@ pub fn spawn_audio_thread(
             // delivers zeros (muted endpoint) is not rebuilt every 4 s.
             let mut silence_backoff_ms: u64 = SILENCE_FIRST_RETRY_MS;
             let mut silence_retry_at_ms: u64 = 0;
+            // Set while a recording wants a stream that could not be opened.
+            let mut open_retry = OpenRetry::default();
             // The output the loopback follows because the call plays there
             // (None: the system default). Reset on every fresh Start and Stop.
             let mut follow_output_name: Option<String> = None;
@@ -533,10 +535,7 @@ pub fn spawn_audio_thread(
             // rate, and if it diverges from the claim we log + emit telemetry
             // so a field regression of the host-side fix is visible. Reset on
             // claim change (device swap) or Stop.
-            let mut lb_meas_start: Option<std::time::Instant> = None;
-            let mut lb_meas_raw_samples: u64 = 0;
-            let mut lb_claim_at_window_start: u32 = 0;
-            let mut lb_rate_mismatch_reported: bool = false;
+            let mut lb_canary = LoopbackRateCanary::default();
 
             // Diagnostic counters for the periodic [Audio/loopback] tick.
             // Cumulative input + output sample counts let "is the tap even
@@ -559,6 +558,7 @@ pub fn spawn_audio_thread(
                 let period = if input_settle.is_pending()
                     || rate_settle.is_pending()
                     || output_settle.is_pending()
+                    || open_retry.is_pending()
                 {
                     HEARTBEAT_SETTLING
                 } else {
@@ -769,10 +769,13 @@ pub fn spawn_audio_thread(
                             false
                         };
                         let default_changed = output_changed || input_changed || rate_changed;
-                        if dead || default_changed {
+                        let retry_open = open_retry.is_due(mono_ms());
+                        if dead || default_changed || retry_open {
                             if let Some((ref dn, src)) = last_start_params {
                                 let trigger = if dead {
                                     "stream_dead"
+                                } else if !default_changed {
+                                    "open_retry"
                                 } else if input_changed {
                                     match mic_move {
                                         MicMove::To(_) => "call_input_changed",
@@ -834,12 +837,37 @@ pub fn spawn_audio_thread(
                         // default input NOW.
                         device_events = None;
                         device_events = Some(crate::device_events::watch(wake.clone()));
-                        if !is_recovery_start {
+                        // Consumed here, not after the device opened: a start
+                        // that fails below must neither leave the flag set for
+                        // the next recording nor make its own retry skip or
+                        // repeat the clearing.
+                        if !std::mem::take(&mut is_recovery_start) {
                             follow_output_name = None;
                             follow_input_name = None;
                             default_when_followed = None;
                             silence_backoff_ms = SILENCE_FIRST_RETRY_MS;
                             silence_retry_at_ms = 0;
+                            open_retry = OpenRetry::default();
+                            // Clear buffers + AEC rings ONLY on a fresh
+                            // user-initiated Start. Recovery Start must
+                            // preserve the buffers because meeting.rs is
+                            // tracking `samples_written` against the
+                            // continuously growing primary buffer; new
+                            // samples produced by the freshly-built stream
+                            // are appended in coherent time order. The AEC
+                            // rings are drained 10 ms at a time by the AEC
+                            // worker, so any stale tail from the old device
+                            // flushes through in a single frame.
+                            for b in [&aec_mic_ring, &aec_ref_ring, &buffer, &buffer_secondary] {
+                                if let Ok(mut b) = b.lock() {
+                                    b.clear();
+                                }
+                            }
+                            // Fresh recording → re-arm the long-dictation
+                            // guardrail latches (a recovery start continues the
+                            // same recording, so it must NOT reset them).
+                            dict_soft_warned = false;
+                            dict_hard_emitted = false;
                         }
 
                         // Resolve which devices to open based on source. For Mix we open
@@ -910,16 +938,6 @@ pub fn spawn_audio_thread(
                                 ACTIVE_MIC_DEVICE_RATE
                                     .store(MEETING_CANONICAL_RATE, Ordering::Relaxed);
                                 AUDIO_STREAM_DEAD.store(false, Ordering::Relaxed);
-                                if !is_recovery_start {
-                                    for b in
-                                        [&buffer, &buffer_secondary, &aec_mic_ring, &aec_ref_ring]
-                                    {
-                                        if let Ok(mut b) = b.lock() {
-                                            b.clear();
-                                        }
-                                    }
-                                }
-                                is_recovery_start = false;
                                 let mix = matches!(source, AudioSource::Mix);
                                 sim_feed = crate::sim_audio::start(
                                     if mix {
@@ -944,12 +962,7 @@ pub fn spawn_audio_thread(
                             }
                             None => {
                                 crate::log("[Audio] ERROR: No usable audio device for the requested source");
-                                crate::telemetry::report(
-                                    crate::telemetry::Subsystem::Audio,
-                                    "no_device",
-                                    "",
-                                    "",
-                                );
+                                note_open_failure(&mut open_retry, "no_device", "");
                                 continue;
                             }
                         };
@@ -979,12 +992,7 @@ pub fn spawn_audio_thread(
                                     "[Audio] ERROR: Failed to get primary config: {}",
                                     e
                                 ));
-                                crate::telemetry::report(
-                                    crate::telemetry::Subsystem::Audio,
-                                    "primary_config_failed",
-                                    "",
-                                    "",
-                                );
+                                note_open_failure(&mut open_retry, "primary_config_failed", "");
                                 continue;
                             }
                         };
@@ -1041,37 +1049,6 @@ pub fn spawn_audio_thread(
                         // UI / meeting worker doesn't keep treating us as
                         // broken when the device-change recovery succeeds.
                         AUDIO_STREAM_DEAD.store(false, Ordering::Relaxed);
-
-                        // Clear buffers + AEC rings ONLY on a fresh
-                        // user-initiated Start. Recovery Start must
-                        // preserve the buffers because meeting.rs is
-                        // tracking `samples_written` against the
-                        // continuously growing primary buffer; new
-                        // samples produced by the freshly-built stream
-                        // are appended in coherent time order. The AEC
-                        // rings are drained 10 ms at a time by the AEC
-                        // worker, so any stale tail from the old device
-                        // flushes through in a single frame.
-                        if !is_recovery_start {
-                            if let Ok(mut b) = buffer.lock() {
-                                b.clear();
-                            }
-                            if let Ok(mut b) = buffer_secondary.lock() {
-                                b.clear();
-                            }
-                            if let Ok(mut r) = aec_mic_ring.lock() {
-                                r.clear();
-                            }
-                            if let Ok(mut r) = aec_ref_ring.lock() {
-                                r.clear();
-                            }
-                            // Fresh recording → re-arm the long-dictation
-                            // guardrail latches (a recovery start continues the
-                            // same recording, so it must NOT reset them).
-                            dict_soft_warned = false;
-                            dict_hard_emitted = false;
-                        }
-                        is_recovery_start = false;
 
                         // In Mix mode the mic primary feeds the AEC mic ring
                         // (NOT audio_buffer directly) — the AEC worker writes
@@ -1234,14 +1211,24 @@ pub fn spawn_audio_thread(
                                         config.sample_format()
                                     ),
                                 );
+                                // The format will not change: no retry.
+                                open_retry = OpenRetry::default();
                                 continue;
                             }
                         };
 
                         match s {
                             Ok(s) => {
-                                let _ = s.play();
+                                if let Err(e) = s.play() {
+                                    crate::log(&format!(
+                                        "[Audio] ERROR: Primary stream did not start: {}",
+                                        e
+                                    ));
+                                    note_open_failure(&mut open_retry, "primary_play_failed", "");
+                                    continue;
+                                }
                                 streams.push(s);
+                                open_retry = OpenRetry::default();
                                 crate::log("[Audio] Primary stream built and playing");
                             }
                             Err(e) => {
@@ -1249,11 +1236,10 @@ pub fn spawn_audio_thread(
                                     "[Audio] ERROR: Failed to build primary stream: {}",
                                     e
                                 ));
-                                crate::telemetry::report(
-                                    crate::telemetry::Subsystem::Audio,
+                                note_open_failure(
+                                    &mut open_retry,
                                     "primary_stream_build_failed",
-                                    "",
-                                    "",
+                                    build_error_kind(&e),
                                 );
                                 continue;
                             }
@@ -1297,6 +1283,7 @@ pub fn spawn_audio_thread(
                     AudioCommand::Stop => {
                         // Dropping the streams stops recording
                         streams.clear();
+                        open_retry = OpenRetry::default();
                         follow_output_name = None;
                         output_settle = Settle::default();
                         follow_input_name = None;
@@ -1328,10 +1315,7 @@ pub fn spawn_audio_thread(
                         LOOPBACK_SAMPLE_RATE_OVERRIDE.store(0, Ordering::Relaxed);
                         // Reset the rate-mismatch canary window so the next
                         // meeting re-measures the real delivery rate afresh.
-                        lb_meas_start = None;
-                        lb_meas_raw_samples = 0;
-                        lb_claim_at_window_start = 0;
-                        lb_rate_mismatch_reported = false;
+                        lb_canary = LoopbackRateCanary::default();
                     }
                     AudioCommand::PushLoopback(samples, source_rate_hint) => {
                         // Decide the effective source rate. Hint from the FFI
@@ -1367,34 +1351,10 @@ pub fn spawn_audio_thread(
                         // unavailable. Window resets on a claim change — the
                         // host switching from declared to measured is exactly
                         // such a change, so the window restarts there.
-                        if claimed_src_rate != lb_claim_at_window_start {
-                            lb_claim_at_window_start = claimed_src_rate;
-                            lb_meas_start = None;
-                            lb_meas_raw_samples = 0;
-                            lb_rate_mismatch_reported = false;
-                        }
-                        if lb_meas_start.is_none() {
-                            lb_meas_start = Some(std::time::Instant::now());
-                        }
-                        lb_meas_raw_samples =
-                            lb_meas_raw_samples.saturating_add(samples.len() as u64);
-                        if !lb_rate_mismatch_reported {
-                            if let Some(t0) = lb_meas_start {
-                                let elapsed = t0.elapsed().as_secs_f64();
-                                if let Some(measured) = reconcile_loopback_rate(
-                                    claimed_src_rate,
-                                    lb_meas_raw_samples,
-                                    elapsed,
-                                ) {
-                                    report_loopback_rate_mismatch(
-                                        claimed_src_rate,
-                                        measured,
-                                        lb_meas_raw_samples,
-                                        elapsed,
-                                    );
-                                    lb_rate_mismatch_reported = true;
-                                }
-                            }
+                        if let Some((measured, raw, elapsed)) =
+                            lb_canary.observe(mono_ms(), claimed_src_rate, samples.len())
+                        {
+                            report_loopback_rate_mismatch(claimed_src_rate, measured, raw, elapsed);
                         }
                         let effective_src_rate = claimed_src_rate;
 
@@ -1566,6 +1526,65 @@ impl<T: PartialEq> Settle<T> {
 const MIC_SILENCE_MS: u64 = 4_000;
 const SILENCE_FIRST_RETRY_MS: u64 = 5_000;
 const SILENCE_MAX_RETRY_MS: u64 = 60_000;
+
+/// First retry after a stream that did not open. Past the two 1 s polls
+/// `Settle` waits for, so the retry does not land in the device transition
+/// that made the open fail (a rebuild in there wedges the macOS HAL lock).
+const OPEN_RETRY_FIRST_MS: u64 = 2_000;
+const OPEN_RETRY_MAX_MS: u64 = 8_000;
+/// Failures in a row before the user is told, once per recording.
+const OPEN_FAILURES_BEFORE_NOTICE: u32 = 3;
+
+/// The recording is on, but its microphone could not be opened.
+///
+/// Nothing else notices: there is no stream to report an error, no callback
+/// to be judged silent, and the device name did not change. One failed open
+/// during a Bluetooth switch lost the mic for the rest of the meeting
+/// (Sentry RUST-26 followed by RUST-29, 2026-12-15).
+#[derive(Default)]
+struct OpenRetry {
+    due_ms: Option<u64>,
+    failures: u32,
+}
+
+impl OpenRetry {
+    /// Returns how many opens in a row have failed.
+    fn failed(&mut self, now_ms: u64) -> u32 {
+        let delay = (OPEN_RETRY_FIRST_MS << self.failures.min(8)).min(OPEN_RETRY_MAX_MS);
+        self.failures = self.failures.saturating_add(1);
+        self.due_ms = Some(now_ms + delay);
+        self.failures
+    }
+
+    fn is_pending(&self) -> bool {
+        self.due_ms.is_some()
+    }
+
+    fn is_due(&self, now_ms: u64) -> bool {
+        self.due_ms.is_some_and(|due| now_ms >= due)
+    }
+}
+
+fn note_open_failure(retry: &mut OpenRetry, kind: &'static str, detail_kind: &'static str) {
+    crate::telemetry::report(crate::telemetry::Subsystem::Audio, kind, detail_kind, "");
+    if retry.failed(mono_ms()) == OPEN_FAILURES_BEFORE_NOTICE {
+        crate::ffi::emit_event(
+            "error",
+            r#"{"message":"The microphone does not open. Dimmy keeps trying. You can pick another input device in Settings."}"#,
+        );
+    }
+}
+
+/// Categorical name of a build error: the text can name the device.
+fn build_error_kind(e: &cpal::BuildStreamError) -> &'static str {
+    match e {
+        cpal::BuildStreamError::DeviceNotAvailable => "device_not_available",
+        cpal::BuildStreamError::StreamConfigNotSupported => "config_not_supported",
+        cpal::BuildStreamError::InvalidArgument => "invalid_argument",
+        cpal::BuildStreamError::StreamIdOverflow => "stream_id_overflow",
+        cpal::BuildStreamError::BackendSpecific { .. } => "backend_specific",
+    }
+}
 
 /// `mono_ms()` of the last mic callback, and of the last one carrying at
 /// least one non-zero sample (raw, before gain).
@@ -2015,6 +2034,48 @@ fn reconcile_loopback_rate(claimed: u32, raw_samples: u64, elapsed_secs: f64) ->
         Some(snapped)
     } else {
         None
+    }
+}
+
+/// A host pushes loopback audio every 10-20 ms. A longer pause is a tap that
+/// stopped delivering, not a slower clock.
+const LOOPBACK_PAUSE_MS: u64 = 250;
+
+/// Measures the loopback delivery rate over one uninterrupted run of pushes.
+/// A pause restarts the run: averaged in, it reads as a lower rate, and any
+/// standard rate can come out of it.
+#[derive(Default)]
+struct LoopbackRateCanary {
+    claimed: u32,
+    started_ms: Option<u64>,
+    last_push_ms: u64,
+    raw_samples: u64,
+    reported: bool,
+}
+
+impl LoopbackRateCanary {
+    /// `Some((measured rate, raw samples, seconds))` once per claimed rate.
+    fn observe(&mut self, now_ms: u64, claimed: u32, samples: usize) -> Option<(u32, u64, f64)> {
+        if claimed != self.claimed {
+            *self = Self {
+                claimed,
+                ..Self::default()
+            };
+        }
+        if now_ms.saturating_sub(self.last_push_ms) > LOOPBACK_PAUSE_MS {
+            self.started_ms = None;
+            self.raw_samples = 0;
+        }
+        self.last_push_ms = now_ms;
+        let started = *self.started_ms.get_or_insert(now_ms);
+        self.raw_samples = self.raw_samples.saturating_add(samples as u64);
+        if self.reported {
+            return None;
+        }
+        let elapsed = now_ms.saturating_sub(started) as f64 / 1000.0;
+        let measured = reconcile_loopback_rate(claimed, self.raw_samples, elapsed)?;
+        self.reported = true;
+        Some((measured, self.raw_samples, elapsed))
     }
 }
 
@@ -2759,6 +2820,62 @@ mod tests {
     }
 
     use super::*;
+
+    // ── A microphone that did not open (RUST-26) ─────────────────────
+    #[test]
+    fn a_failed_open_is_retried_with_a_capped_backoff() {
+        let mut r = OpenRetry::default();
+        assert!(!r.is_pending() && !r.is_due(u64::MAX), "nothing failed yet");
+        assert_eq!(r.failed(10_000), 1);
+        assert!(r.is_pending());
+        assert!(!r.is_due(11_999), "not inside the device transition");
+        assert!(r.is_due(12_000));
+        assert_eq!(r.failed(12_000), 2);
+        assert!(!r.is_due(15_999) && r.is_due(16_000));
+        for n in 3..200 {
+            assert_eq!(r.failed(20_000), n, "it never gives up");
+            assert!(r.is_due(20_000 + OPEN_RETRY_MAX_MS));
+        }
+    }
+
+    // ── Loopback rate canary ─────────────────────────────────────────
+    /// Pushes 10 ms of audio at `rate` every 10 ms, from `from_ms`.
+    fn push_run(
+        c: &mut LoopbackRateCanary,
+        claimed: u32,
+        rate: u32,
+        from_ms: u64,
+        for_ms: u64,
+    ) -> Option<u32> {
+        let mut found = None;
+        for t in (from_ms..from_ms + for_ms).step_by(10) {
+            if let Some((m, _, _)) = c.observe(t, claimed, rate as usize / 100) {
+                assert!(found.is_none(), "one report per claimed rate");
+                found = Some(m);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_tap_that_pauses_is_not_a_slower_clock() {
+        // Three seconds of sound, then nine of nothing, at the claimed rate:
+        // the average is about 12 kHz, which used to be reported as 11025.
+        let mut c = LoopbackRateCanary::default();
+        for turn in 0..20 {
+            assert_eq!(push_run(&mut c, 48_000, 48_000, turn * 12_000, 3_000), None);
+        }
+        assert_eq!(push_run(&mut c, 48_000, 48_000, 300_000, 8_000), None);
+    }
+
+    #[test]
+    fn a_host_that_really_mislabels_the_rate_is_still_reported() {
+        let mut c = LoopbackRateCanary::default();
+        assert_eq!(push_run(&mut c, 48_000, 16_000, 5_000, 8_000), Some(16_000));
+        assert_eq!(push_run(&mut c, 48_000, 16_000, 13_000, 8_000), None);
+        // The host corrects its claim: a new run, and no complaint.
+        assert_eq!(push_run(&mut c, 16_000, 16_000, 21_000, 8_000), None);
+    }
 
     // ── Heartbeat under a busy channel ───────────────────────────────
     #[test]

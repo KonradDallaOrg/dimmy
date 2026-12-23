@@ -1259,12 +1259,12 @@ mod whisper_cache {
             let segment = state.get_segment(i).ok_or_else(|| {
                 crate::error::TranscribeError::LocalModel(format!("segment {} out of bounds", i))
             })?;
-            let seg_text = segment.to_str().map_err(|e| {
+            let seg_text = super::segment_text(segment.to_bytes().map_err(|e| {
                 crate::error::TranscribeError::LocalModel(format!(
                     "failed to read segment {}: {}",
                     i, e
                 ))
-            })?;
+            })?);
             // NOTE: `segment.no_speech_probability()` is deliberately NOT used
             // as a filter. It is the standard second net (OpenAI's reference
             // decoder and faster-whisper both threshold it at 0.6), but it is
@@ -1462,8 +1462,28 @@ pub fn transcribe_local(
 
 // ── Tests ─────────────────────────────────────────────────────────
 
+/// A segment's text without the bytes that are not UTF-8.
+///
+/// Whisper emits byte-level tokens, so a hallucinated one can leave half a
+/// character in the middle of good text. Refusing the segment for it lost the
+/// whole 30 s window of a meeting (Sentry RUST-1P).
+#[cfg(any(feature = "local-stt", test))]
+fn segment_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace(char::REPLACEMENT_CHARACTER, "")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_broken_byte_costs_one_character_not_the_window() {
+        // The shape Sentry reported: index 5, length 1.
+        assert_eq!(super::segment_text(b" ciao\xc3 a tutti"), " ciao a tutti");
+        assert_eq!(super::segment_text(" perché".as_bytes()), " perché");
+        // Cut in the middle of the last character.
+        assert_eq!(super::segment_text(&" perché".as_bytes()[..7]), " perch");
+        assert_eq!(super::segment_text(b"\xff\xfe"), "");
+    }
+
     use super::*;
 
     #[test]

@@ -55,6 +55,7 @@ public static class CrashReporter
         return;
 #else
         if (_watchdog is not null) return;
+        DimmyNative.dimmy_telemetry_register_ui_thread();
         _watchdog = new Thread(() => WatchdogLoop(ui))
         {
             IsBackground = true,
@@ -98,8 +99,7 @@ public static class CrashReporter
                 reported = true;
                 try
                 {
-                    _ = DimmyNative.dimmy_telemetry_capture_host_exception(
-                        "windows", "ui_hang", "AppHang", null, 0);
+                    _ = DimmyNative.dimmy_telemetry_capture_ui_hang("windows");
                 }
                 catch { }
             }

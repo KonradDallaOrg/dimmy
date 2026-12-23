@@ -185,7 +185,7 @@ What is sent, and to whom: [`PRIVACY.md`](PRIVACY.md).
 Dimmy is free software under the [GNU AGPL-3.0](LICENSE).
 
 - **Build from source**: free, with every feature. A build without an embedded licence key has no licence check.
-- **Paid plans** (Pro, and Lifetime when it is offered) give you signed builds, automatic updates and e-mail support. Pro has a 14-day trial. Prices are on [dimmy.app](https://dimmy.app/#pricing).
+- **Paid plans** (Pro, and Supporter when it is offered) give you signed builds, automatic updates and e-mail support. Pro has a 14-day trial. Prices are on [dimmy.app](https://dimmy.app/#pricing).
 
 ## For developers
 
