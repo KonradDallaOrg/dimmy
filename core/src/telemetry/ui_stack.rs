@@ -131,7 +131,7 @@ mod imp {
                 let mut sp = 0usize;
                 if GetThreadContext(handle, &mut ctx.0).is_ok() {
                     let rsp = ctx.0.Rsp as usize;
-                    if rsp >= self.stack_low && rsp < self.stack_high && rsp % 8 == 0 {
+                    if rsp >= self.stack_low && rsp < self.stack_high && rsp.is_multiple_of(8) {
                         std::ptr::copy_nonoverlapping(
                             rsp as *const u64,
                             copy.as_mut_ptr(),
@@ -179,7 +179,7 @@ mod imp {
         let mut out = Vec::new();
         while out.len() < MAX_FRAMES && ctx.Rip != 0 {
             let rsp = ctx.Rsp as usize;
-            if rsp < base || rsp >= end || rsp % 8 != 0 {
+            if rsp < base || rsp >= end || !rsp.is_multiple_of(8) {
                 break;
             }
             // A return address points after the call; step back into it.
@@ -352,7 +352,7 @@ mod imp {
                     &mut count,
                 );
                 let at = state[SP] as usize;
-                if rc == 0 && at >= self.stack_low && at < self.stack_high && at % 8 == 0 {
+                if rc == 0 && at >= self.stack_low && at < self.stack_high && at.is_multiple_of(8) {
                     std::ptr::copy_nonoverlapping(
                         at as *const u64,
                         copy.as_mut_ptr(),
@@ -381,7 +381,7 @@ mod imp {
         let mut fp = clean(state[FP]);
         // A system-call stub makes no frame: its caller is only in LR.
         let lr = clean(state[LR]);
-        let in_stack = |a: usize| a >= sp && a + 16 <= high && a % 8 == 0;
+        let in_stack = |a: usize| a >= sp && a + 16 <= high && a.is_multiple_of(8);
         if in_stack(fp) && lr != 0 && clean(word(fp + 8)) != lr {
             out.push(lr);
         }
