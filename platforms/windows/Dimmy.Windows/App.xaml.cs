@@ -1221,6 +1221,9 @@ public partial class App : Application
     /// FFI — pipe callbacks fire on a thread-pool worker.</summary>
     private void HandleForwardedCommand(string command)
     {
+        // The part after the colon can be an activation code: never log it.
+        var verb = command.Split(':')[0];
+        Log($"received {verb}", "Command");
         _dispatcherQueue?.TryEnqueue(() =>
         {
             try
@@ -1315,7 +1318,8 @@ public partial class App : Application
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[App] HandleForwardedCommand: {ex.Message}");
+                Log($"{verb} failed: {ex.GetType().Name}: {ex.Message}", "Command");
+                Helpers.CrashReporter.Report(ex, "forwarded_command");
             }
         });
     }
