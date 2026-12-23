@@ -656,6 +656,11 @@ pub enum RefreshError {
 }
 
 impl RefreshError {
+    /// The license ended and was not renewed: an answer, not a failure.
+    pub fn is_expired(&self) -> bool {
+        matches!(self, RefreshError::Rejected { status: 409, code } if code == "license_expired")
+    }
+
     /// True when the server has said, for good, that this token no longer
     /// grants anything: the license was revoked (refund, subscription
     /// ended), withdrawn (EU withdrawal), deleted or never existed, or this
@@ -1042,6 +1047,18 @@ mod tests {
         ] {
             assert!(!rej(status, code).is_revocation(), "{status} {code}");
         }
+    }
+
+    #[test]
+    fn an_ended_license_is_an_answer_not_a_failure() {
+        let rej = |status, code: &str| RefreshError::Rejected {
+            status,
+            code: code.into(),
+        };
+        assert!(rej(409, "license_expired").is_expired());
+        assert!(!rej(409, "license_expired").is_revocation());
+        assert!(!rej(409, "conflict").is_expired());
+        assert!(!rej(500, "license_expired").is_expired());
     }
 
     #[test]

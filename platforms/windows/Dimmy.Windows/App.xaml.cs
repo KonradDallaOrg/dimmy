@@ -894,27 +894,28 @@ public partial class App : Application
             _pendingActivationPayload = null;
         }
 
-        // Best-effort refresh — if we have a license, bump last_online_check
-        // server-side so the soft-suspend grace clock stays accurate. Errors
-        // are silent (offline / server unreachable / no license) — the
-        // existing on-disk token continues to work either way.
+        // Keep the license current: it is renewed on the server, and Dimmy
+        // stays open for weeks. An ended one is asked about too, or a
+        // subscriber who renewed would stay "Expired". Best-effort: offline,
+        // the token on disk goes on working. Mirror of the Mac AppDelegate.
         _ = Task.Run(async () =>
         {
-            try
+            while (true)
             {
-                var s = Dimmy.Windows.Services.LicenseService.GetStatus();
-                if (s.Kind is "TrialActive" or "Active" or "Suspended")
+                try
                 {
-                    var r = await Dimmy.Windows.Services.LicenseService.RefreshAsync();
-                    if (!r.Ok)
-                        PttLog($"[license] launch refresh: {r.Error}");
-                    else
-                        PttLog("[license] launch refresh ok");
+                    var s = Dimmy.Windows.Services.LicenseService.GetStatus();
+                    if (s.Kind is "TrialActive" or "Active" or "Suspended" or "Expired")
+                    {
+                        var r = await Dimmy.Windows.Services.LicenseService.RefreshAsync();
+                        PttLog(r.Ok ? "[license] refresh ok" : $"[license] refresh: {r.Error}");
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                PttLog($"[license] launch refresh error: {ex.Message}");
+                catch (Exception ex)
+                {
+                    PttLog($"[license] refresh error: {ex.Message}");
+                }
+                await Task.Delay(TimeSpan.FromHours(6));
             }
         });
     }

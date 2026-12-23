@@ -12159,7 +12159,9 @@ fn refresh_license_at(server: &str) -> serde_json::Value {
                 license::RefreshError::Rejected { status, .. } if *status >= 500 => "server_5xx",
                 license::RefreshError::Rejected { .. } => "server_4xx",
             };
-            track(Event::LicenseRefreshFailed { error_category });
+            if !e.is_expired() {
+                track(Event::LicenseRefreshFailed { error_category });
+            }
             if !e.is_revocation() {
                 return err(format!("{}", e));
             }

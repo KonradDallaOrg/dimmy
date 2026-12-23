@@ -37,6 +37,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // sauce is just routing the trace through our existing log.
         Self.installCrashHandlers()
 
+        // Keep the license current: it is renewed on the server, and Dimmy
+        // stays open for weeks. An ended one is asked about too, or a
+        // subscriber who renewed would stay "Expired". Mirror of Win App.
+        Task.detached(priority: .utility) {
+            while true {
+                switch DimmyCore.shared.licenseStatus().kind {
+                case .trialActive, .active, .suspended, .expired:
+                    _ = await DimmyCore.shared.licenseRefresh()
+                default: break
+                }
+                try? await Task.sleep(for: .seconds(6 * 3600))
+            }
+        }
+
         // Keep an already-connected Claude Desktop extension current.
         //
         // The extension is a COPY of dimmy-mcp inside Claude Desktop own
