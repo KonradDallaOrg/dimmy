@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "dimmy"
-version = "0.7.15"
+version = "0.7.16"
 dependencies = [
  "aec3",
  "auto-launch",
