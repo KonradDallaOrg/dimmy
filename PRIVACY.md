@@ -1,6 +1,6 @@
 # Dimmy Privacy Policy
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-12-23_
 
 This policy covers the Dimmy apps (Windows, macOS, Linux), the licence and
 payment service at `license.dimmy.app`, and the forms on `dimmy.app`. It says
@@ -277,10 +277,9 @@ database. It stores:
 - **Audit log:** what happened to a licence (created, activated, refunded,
   deleted, …), with the e-mail hash and, for activations, the device ID and
   name.
-- **Leads:** when you start a purchase or sign up for news, a hash of the
-  e-mail, the plan and the language. When you ask to be written to ("I'd buy
-  this" while sales are closed, or the Linux / mobile waitlist) and tick the
-  consent box, the **clear e-mail** and the time of your consent are kept too,
+- **Leads:** when you start a purchase, a hash of the e-mail, the plan and
+  the language. When you ask to be written to (the newsletter, "I'd buy
+  this" while sales are closed, or the Linux / mobile waitlist), the **clear e-mail** and the time of your consent are kept too,
   only to write to you about that.
 - **Rate limits:** a counter keyed by your IP address, to stop abuse.
 
@@ -357,7 +356,7 @@ European Commission's Standard Contractual Clauses.
 | Audit log | 12 months. |
 | Stripe event IDs (each payment event is processed once) | 90 days. |
 | Withdrawal declarations | 12 months after we receive them. |
-| Leads, "I'd buy this" and waitlist e-mails | 12 months, or earlier when you ask or delete your account. |
+| Leads, newsletter, "I'd buy this" and waitlist e-mails | 12 months, or earlier when you ask or delete your account. |
 | Usage statistics (PostHog) | Up to 12 months. |
 | Crash reports (Sentry) | Up to 90 days. |
 | Data on your computer | Until you delete it. |
