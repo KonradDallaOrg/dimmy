@@ -4472,8 +4472,8 @@ public sealed partial class SettingsWindow : Window
             if (isPlanChange)
             {
                 // Confirm dialog so the user knows the click mutates an
-                // existing sub (proration on next invoice, no second
-                // card prompt) rather than opening a fresh Checkout.
+                // existing sub (charged today on the saved card, no
+                // second card prompt) rather than opening a fresh Checkout.
                 // Without it, the click 'flagga istantaneamente' the
                 // new tier and the silent UX feels off.
                 var confirmDialog = new ContentDialog
@@ -4483,9 +4483,9 @@ public sealed partial class SettingsWindow : Window
                     Content =
                         $"You're already subscribed (current: {ToTitleCase(status.Tier ?? "")}). " +
                         $"Switching to {tier} mutates your existing subscription:\n\n" +
-                        "• No new payment now. Stripe reuses your saved card.\n" +
-                        "• Stripe issues a prorated invoice on the next billing date " +
-                        "(credit for unused days of the old plan, debit for the new one).\n" +
+                        "• The new plan starts today, and today becomes your billing date.\n" +
+                        "• Stripe charges your saved card today for the new plan, minus a credit " +
+                        "for the unused days of the old one. A credit left over lowers your next invoices.\n" +
                         "• No magic-link email; your license stays active, just the tier changes.",
                     PrimaryButtonText = $"Switch to {ToTitleCase(tier)}",
                     SecondaryButtonText = "Cancel",

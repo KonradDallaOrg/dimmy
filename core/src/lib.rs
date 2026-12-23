@@ -135,7 +135,7 @@ pub const THIRD_PARTY_NOTICES: &str = include_str!("../assets/THIRD_PARTY_NOTICE
 /// Version of the Terms of Service / EULA (https://dimmy.app/terms/) the app
 /// asks the user to accept. Bump it when the terms change and every install
 /// is asked once more.
-pub const TERMS_VERSION: &str = "2026-10-29";
+pub const TERMS_VERSION: &str = "2026-11-11";
 pub const DEFAULT_LLM_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 /// Must name a model Groq still serves — this is what a fresh install
 /// and every config missing `llm_api_model` dispatches to. Groq retired
