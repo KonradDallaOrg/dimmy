@@ -2389,12 +2389,16 @@ pub extern "C" fn dimmy_stop_recording(out_buf: *mut c_char, buf_len: c_int) -> 
                 provider: provider_static,
                 error_category: category,
             });
-            crate::telemetry::report(
-                crate::telemetry::Subsystem::Stt,
-                category,
-                provider_static,
-                &err_msg,
-            );
+            // Silence is an answer, not a defect: it stays a count in the
+            // event above and opens no issue.
+            if !matches!(e, crate::error::TranscribeError::Empty) {
+                crate::telemetry::report(
+                    crate::telemetry::Subsystem::Stt,
+                    category,
+                    provider_static,
+                    &err_msg,
+                );
+            }
 
             write_to_buf("", out_buf, buf_len)
         }
@@ -10433,12 +10437,14 @@ pub unsafe extern "C" fn dimmy_transcribe_file(
                     "[FileLoad] chunk {} at {:.0}s failed: {}",
                     idx, chunk_offset_secs, e
                 ));
-                crate::telemetry::report(
-                    crate::telemetry::Subsystem::FileLoad,
-                    "chunk_failed",
-                    "local",
-                    &e.to_string(),
-                );
+                if !matches!(e, crate::error::TranscribeError::Empty) {
+                    crate::telemetry::report(
+                        crate::telemetry::Subsystem::FileLoad,
+                        "chunk_failed",
+                        "local",
+                        &e.to_string(),
+                    );
+                }
             }
         }
         emit_progress(end_secs, s, idx);
