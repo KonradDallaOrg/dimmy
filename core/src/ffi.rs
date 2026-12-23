@@ -11413,6 +11413,31 @@ pub unsafe extern "C" fn dimmy_telemetry_capture_host_exception(
     .unwrap_or(-1) as c_int
 }
 
+/// Call once ON the UI thread at launch: the thread whose stack
+/// `dimmy_telemetry_capture_ui_hang` reports.
+#[no_mangle]
+pub extern "C" fn dimmy_telemetry_register_ui_thread() {
+    crate::telemetry::ui_stack::register_current_thread();
+}
+
+/// The UI thread has not answered for 5 s: report its stack to Sentry
+/// (crash-report consent only). Call from the host's watchdog thread.
+///
+/// Returns 1 sent · -1 invalid input · -2 no consent · -3 no DSN.
+///
+/// # Safety
+/// `host_ptr` must be a valid null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn dimmy_telemetry_capture_ui_hang(host_ptr: *const c_char) -> c_int {
+    if host_ptr.is_null() {
+        return -1;
+    }
+    let Ok(host) = CStr::from_ptr(host_ptr).to_str() else {
+        return -1;
+    };
+    crate::telemetry::capture_ui_hang(host) as c_int
+}
+
 // ── Typed telemetry dispatcher (host-driven events) ──────────────
 //
 // Many events fire from UI surfaces that Rust doesn't see directly:

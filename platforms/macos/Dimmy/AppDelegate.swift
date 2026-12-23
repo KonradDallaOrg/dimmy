@@ -1119,6 +1119,7 @@ final class HangWatchdog: @unchecked Sendable {
         dog.started = true
         dog.lock.unlock()
         guard first else { return }
+        dimmy_telemetry_register_ui_thread()
         let thread = Thread {
             var reported = false
             while true {
@@ -1130,7 +1131,7 @@ final class HangWatchdog: @unchecked Sendable {
                     reported = false
                 } else if !reported {
                     reported = true
-                    _ = dimmy_telemetry_capture_host_exception("macos", "ui_hang", "AppHang", nil, 0)
+                    _ = dimmy_telemetry_capture_ui_hang("macos")
                 }
             }
         }

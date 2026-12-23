@@ -191,6 +191,14 @@ below runs before `apply_consent` turns the pipeline on.
   Codex / Gemini CLI / Kimi CLI invocations. `transcription.failed` / `llm.failed` /
   `meeting.recap_completed` are not mirrored: their call sites report with the
   message (the recap mirror was a second issue, RUST-1H).
+- **UI hangs — `dimmy_telemetry_capture_ui_hang(host)`**. The host's
+  watchdog calls it when the UI thread has not answered for 5 s. The core
+  (`telemetry/ui_stack.rs`) stops the UI thread for one memory copy, lets it
+  go, and walks the copy: frames are `module!function`, or `module+0xoffset`
+  to resolve with the build's symbols. C# compiled at run time shows as
+  `managed code`. Issues are grouped by our innermost named function. While
+  the thread is stopped, nothing may allocate or lock: read the module doc
+  before a change.
 - **Host exceptions — `dimmy_telemetry_capture_host_exception(host, source, type, frames, fatal)`**.
   Windows: `Helpers/CrashReporter.cs` (AppDomain + XAML unhandled = fatal,
   `TaskScheduler.UnobservedTaskException`, update check / apply, meeting recap,

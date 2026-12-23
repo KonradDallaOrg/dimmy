@@ -383,6 +383,61 @@ pub fn capture_host_exception(
     if !crate::telemetry::report::allowed(&format!("host/{host}/{source}/{exception_type}")) {
         return 1;
     }
+    send_host_exception(
+        host,
+        &source,
+        exception_type,
+        host_frames(frames),
+        fatal,
+        None,
+    );
+    1
+}
+
+/// The UI thread has not answered for 5 s: send what it is doing. See
+/// `ui_stack`. Returns 1 sent, -2 no consent, -3 no DSN.
+#[cfg(feature = "telemetry-sentry")]
+pub fn capture_ui_hang(host: &str) -> i32 {
+    if !has_compiled_dsn() {
+        return -3;
+    }
+    if !is_enabled() {
+        return -2;
+    }
+    if !crate::telemetry::report::allowed(&format!("host/{host}/ui_hang")) {
+        return 1;
+    }
+    let stack = crate::telemetry::ui_stack::capture();
+    let group = crate::telemetry::ui_stack::group_key(&stack).to_string();
+    let frames = stack
+        .into_iter()
+        .rev() // Sentry wants the outermost frame first.
+        .map(|function| sentry::protocol::Frame {
+            in_app: Some(crate::telemetry::ui_stack::is_ours(&function)),
+            function: Some(function),
+            ..Default::default()
+        })
+        .collect();
+    send_host_exception(host, "ui_hang", "AppHang", frames, false, Some(&group));
+    1
+}
+
+#[cfg(not(feature = "telemetry-sentry"))]
+pub fn capture_ui_hang(_host: &str) -> i32 {
+    -3
+}
+
+/// `group`: what tells one kind of report from another when the frames
+/// change with every build. `None` leaves it to Sentry.
+#[cfg(feature = "telemetry-sentry")]
+fn send_host_exception(
+    host: &str,
+    source: &str,
+    exception_type: &str,
+    frames: Vec<sentry::protocol::Frame>,
+    fatal: bool,
+    group: Option<&str>,
+) {
     let ty: String = exception_type
         .trim()
         .chars()
@@ -400,7 +455,6 @@ pub fn capture_host_exception(
     } else {
         ty
     };
-    let frames = host_frames(frames);
     let stacktrace = if frames.is_empty() {
         None
     } else {
@@ -417,10 +471,10 @@ pub fn capture_host_exception(
         },
         exception: vec![sentry::protocol::Exception {
             ty,
-            value: Some(source.clone()),
+            value: Some(source.to_string()),
             stacktrace,
             mechanism: Some(sentry::protocol::Mechanism {
-                ty: source.clone(),
+                ty: source.to_string(),
                 handled: Some(!fatal),
                 ..Default::default()
             }),
@@ -434,7 +488,10 @@ pub fn capture_host_exception(
         |scope| {
             scope.set_tag("subsystem", "host");
             scope.set_tag("host", &host);
-            scope.set_tag("error_category", &source);
+            scope.set_tag("error_category", source);
+            if let Some(group) = group {
+                scope.set_fingerprint(Some(&[source, &host, group]));
+            }
         },
         || {
             sentry::capture_event(event);
@@ -444,7 +501,6 @@ pub fn capture_host_exception(
         // The host is about to die; the async transport would never send.
         let _ = flush_pending();
     }
-    1
 }
 
 #[cfg(not(feature = "telemetry-sentry"))]

@@ -1076,6 +1076,18 @@ public static class DimmyNative
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? frames,
         int fatal);
 
+    /// Call once ON the UI thread at launch: the thread whose stack
+    /// `dimmy_telemetry_capture_ui_hang` reports.
+    [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void dimmy_telemetry_register_ui_thread();
+
+    /// The UI thread has not answered for 5 s: report its stack to Sentry
+    /// (crash-report consent only). Same return codes as
+    /// `dimmy_telemetry_capture_host_exception`.
+    [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int dimmy_telemetry_capture_ui_hang(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string host);
+
     /// Track a typed event by name with a JSON property object.
     /// `name` is the stable event name ("meeting.recap_completed",
     /// "pill.style_scrolled", etc.). `propsJson` is a JSON object with

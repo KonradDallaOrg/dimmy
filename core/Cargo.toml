@@ -440,6 +440,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_System_Threading",
+    # telemetry/ui_stack.rs: names of the modules on a hung thread's stack.
+    "Win32_System_LibraryLoader",
     "Win32_System_JobObjects",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
