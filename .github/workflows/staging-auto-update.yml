@@ -646,7 +646,9 @@ jobs:
           do {
             $attempt++
             Write-Host "choco install vulkan-sdk attempt $attempt/$maxTries..."
-            choco install vulkan-sdk -y --no-progress
+            # Pinned: 1.4.370.0 leaves 32 set_rows_*_rte shaders out of
+            # whisper's ggml-vulkan, and the DLL does not link (2026-12-23).
+            choco install vulkan-sdk --version 1.4.363.1 -y --no-progress
             $sdkDir = Get-ChildItem "C:\VulkanSDK" -Directory -ErrorAction SilentlyContinue |
                       Sort-Object Name -Descending | Select-Object -First 1
             if ($sdkDir) { break }
