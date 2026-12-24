@@ -10273,13 +10273,15 @@ pub unsafe extern "C" fn dimmy_transcribe_file(
                         return false;
                     }
                 };
-                match rt.block_on(crate::transcribe::transcribe_audio(
-                    &api_url,
-                    &model,
-                    &api_key,
-                    &payload.data,
-                    &language_cloud,
-                    "",
+                match crate::transcribe::silence_is_empty(rt.block_on(
+                    crate::transcribe::transcribe_audio(
+                        &api_url,
+                        &model,
+                        &api_key,
+                        &payload.data,
+                        &language_cloud,
+                        "",
+                    ),
                 )) {
                     Ok(t) => {
                         let t = t.trim();
