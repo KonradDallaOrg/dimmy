@@ -7146,9 +7146,12 @@ pub unsafe extern "C" fn dimmy_notion_send_recap(
             log(&format!("[Notion] send failed: {}", e));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                crate::telemetry::sanitize::error_category(
+                    &e.to_string(),
+                    crate::notion::reported_status(&e),
+                ),
                 "notion",
-                &e.to_string(),
+                "",
             );
             serde_json::json!({
                 "ok": false,
