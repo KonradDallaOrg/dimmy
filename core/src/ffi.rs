@@ -2554,10 +2554,11 @@ pub extern "C" fn dimmy_cancel_recording() {
     DICTATION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     retire_streamer();
     let cancelled = crate::capture::owner();
-    crate::capture::release_dictation();
+    // Before the release: a start that follows it owns the clock.
     if let Ok(mut clock) = DICTATION_CLOCK.lock() {
         *clock = None;
     }
+    crate::capture::release_dictation();
     emit_event("recording_cancelled", "{}");
     if let crate::capture::Owner::Dictation { id } = cancelled {
         emit_dictation_phase("idle", id);
