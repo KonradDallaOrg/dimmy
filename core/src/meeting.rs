@@ -2264,10 +2264,11 @@ fn worker_loop(
     // record NOTHING, silently discarding the system audio the tap IS
     // capturing into `audio_buffer_secondary`. So if the mic has produced
     // nothing after ~2 s of system-only audio, latch the clock onto the
-    // secondary track (mic track becomes pure silence). Decided exactly
-    // once: a mic that starts a beat late still clocks on the mic (the
-    // grace window is generous), and the clock never flip-flops. On
-    // Windows the loopback IS the primary device when there's no mic, so
+    // secondary track (mic track becomes pure silence) until the mic
+    // delivers its first sample. It can: an open that failed is retried
+    // every few seconds (`audio.rs::OpenRetry`). One way only, so the clock
+    // never flip-flops: a mic that dies later is `mic_lag_padding`'s case.
+    // On Windows the loopback IS the primary device when there's no mic, so
     // `audio_buffer` always grows and this never triggers — no regression.
     let mic_grace_samples = (device_sample_rate as usize) * 2;
     let mut clock_decided = false;
@@ -2380,6 +2381,23 @@ fn worker_loop(
                         "[Meeting] no microphone detected — clocking off system audio (mic track will be silent)",
                     );
                 }
+            }
+        }
+        // The mic opened after all. Its first sample is happening now, so
+        // silence goes in front of it up to what is already on disk; at
+        // index 0 the writer, which is past that point, would never read it.
+        if clock_on_secondary {
+            if let Ok(mut b) = audio_buffer.lock() {
+                if !b.is_empty() {
+                    b.splice(0..0, std::iter::repeat_n(0.0, samples_written));
+                    clock_on_secondary = false;
+                }
+            }
+            if !clock_on_secondary {
+                crate::log(&format!(
+                    "[Meeting] the microphone started {:.1}s into the recording — clocking on it from here",
+                    started.elapsed().as_secs_f64()
+                ));
             }
         }
 
@@ -2668,14 +2686,22 @@ fn worker_loop(
                 DRAIN_THRESHOLD_SAMPLES,
             );
             if drop_n > 0 {
+                // The buffer the cursors index. With no mic that is the
+                // system one, and the mic's is left alone: it is empty, or
+                // holds the first samples of a mic that just opened.
+                let clock = if clock_on_secondary {
+                    &audio_buffer_secondary
+                } else {
+                    &audio_buffer
+                };
                 let mut dropped = 0usize;
-                if let Ok(mut b) = audio_buffer.lock() {
+                if let Ok(mut b) = clock.lock() {
                     let n = drop_n.min(b.len());
                     b.drain(..n);
                     dropped = n;
                 }
                 if dropped > 0 {
-                    if mix_active {
+                    if mix_active && !clock_on_secondary {
                         if let Ok(mut s) = audio_buffer_secondary.lock() {
                             let n = dropped.min(s.len());
                             s.drain(..n);
@@ -4033,25 +4059,28 @@ mod a_slow_mic_never_throttles_the_recording {
         assert_eq!(mic_lag_padding(100, 100, 0), 0);
     }
 
-    /// Seconds of audio in a finished track, whichever sink wrote it.
-    fn track_secs(dir: &std::path::Path, base: &str) -> f64 {
+    /// Samples and their rate.
+    type Track = (Vec<f32>, f64);
+
+    /// A finished track, whichever sink wrote it.
+    fn track_pcm(dir: &std::path::Path, base: &str) -> Track {
         for ext in ["ogg", "wav"] {
             let p = dir.join(format!("{base}.{ext}"));
             if p.is_file() {
                 // Ogg on Windows/macOS, WAV on Linux: hound for the WAV.
                 let (pcm, rate) = crate::ffi::decode_audio_any(&p.to_string_lossy())
                     .unwrap_or_else(|e| panic!("decode {}: {e}", p.display()));
-                return pcm.len() as f64 / rate as f64;
+                return (pcm, rate as f64);
             }
         }
         panic!("no {base} track in {}", dir.display());
     }
 
-    /// Run the real worker for `secs` of wall clock. The system track gets a
-    /// 10 ms block every 10 ms, as a loopback does; the mic gets one full
-    /// block (so the meeting clocks on it, as it does with a real mic) and
-    /// then `mic_fraction` of each block. Returns (system s, mic s) on disk.
-    fn record(secs: f64, mic_fraction: f64) -> (f64, f64) {
+    fn start_mix(
+        primary: &Arc<Mutex<Vec<f32>>>,
+        secondary: &Arc<Mutex<Vec<f32>>>,
+        chunk_secs: f32,
+    ) -> MeetingSession {
         // The transcription thread reads app state (the custom dictionary).
         crate::ffi::tests::ensure_test_state();
         let stt = SttSnapshot {
@@ -4063,13 +4092,11 @@ mod a_slow_mic_never_throttles_the_recording {
             local_model: String::new(),
             local_backend: "whisper".to_string(),
             language: "en".to_string(),
-            chunk_secs: Some(60.0),
+            chunk_secs: Some(chunk_secs),
             preprocessing_enabled: true,
             speaker_labels: false,
         };
-        let primary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
-        let secondary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
-        let session = MeetingSession::start(
+        MeetingSession::start(
             primary.clone(),
             secondary.clone(),
             RATE as u32,
@@ -4077,13 +4104,31 @@ mod a_slow_mic_never_throttles_the_recording {
             crate::audio::AudioSource::Mix,
             stt,
         )
-        .expect("meeting start");
+        .expect("meeting start")
+    }
 
+    /// Run the real worker for `secs` of wall clock. The system track gets a
+    /// 10 ms block every 10 ms, as a loopback does; the mic gets one full
+    /// block (so the meeting clocks on it, as it does with a real mic) and
+    /// then `mic_fraction` of each block. Returns (system s, mic s) on disk.
+    fn record(secs: f64, mic_fraction: f64) -> (f64, f64) {
         let block = RATE / 100;
         let mic_block = (block as f64 * mic_fraction) as usize;
+        let ((system, s_rate), (mic, m_rate)) = record_mic(secs, |sent| {
+            vec![0.0; if sent == 0 { block } else { mic_block }]
+        });
+        (system.len() as f64 / s_rate, mic.len() as f64 / m_rate)
+    }
+
+    /// `record` with the mic's samples for each 10 ms block, returning the
+    /// (system, mic) tracks on disk.
+    fn record_mic(secs: f64, mic: impl Fn(u64) -> Vec<f32>) -> (Track, Track) {
+        let primary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let secondary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let session = start_mix(&primary, &secondary, 60.0);
+
         let t0 = Instant::now();
         let mut sent: u64 = 0;
-        let mut phase: usize = 0;
         while t0.elapsed().as_secs_f64() < secs {
             let due = Duration::from_millis(sent * 10);
             let now = t0.elapsed();
@@ -4091,25 +4136,66 @@ mod a_slow_mic_never_throttles_the_recording {
                 thread::sleep(due - now);
                 continue;
             }
-            let tone: Vec<f32> = (phase..phase + block)
-                .map(|i| (i as f32 * 0.0575).sin() * 0.3)
-                .collect();
-            phase += block;
-            secondary.lock().unwrap().extend_from_slice(&tone);
-            let n = if sent == 0 { block } else { mic_block };
-            primary
-                .lock()
-                .unwrap()
-                .extend(std::iter::repeat_n(0.0f32, n));
+            secondary.lock().unwrap().extend(tone(sent));
+            primary.lock().unwrap().extend(mic(sent));
             sent += 1;
         }
         let result = session.stop();
         let out = (
-            track_secs(&result.dir, "audio_system"),
-            track_secs(&result.dir, "audio_mic"),
+            track_pcm(&result.dir, "audio_system"),
+            track_pcm(&result.dir, "audio_mic"),
         );
         let _ = std::fs::remove_dir_all(&result.dir);
         out
+    }
+
+    /// The `n`th 10 ms block of a steady tone.
+    fn tone(n: u64) -> Vec<f32> {
+        let block = RATE / 100;
+        let from = n as usize * block;
+        (from..from + block)
+            .map(|i| (i as f32 * 0.0575).sin() * 0.3)
+            .collect()
+    }
+
+    /// A mic whose first open failed is reopened 2 s later or more
+    /// (`audio.rs::OpenRetry`), after the no-mic latch. Nothing it then
+    /// delivered was written: the clock stayed on the system track and read
+    /// the mic at positions its buffer never reached.
+    #[test]
+    #[serial]
+    fn a_mic_that_opens_after_the_no_mic_latch_is_recorded_where_it_was_spoken() {
+        let ((system, s_rate), (mic, rate)) =
+            record_mic(6.0, |sent| if sent < 300 { Vec::new() } else { tone(sent) });
+        assert!(system.len() as f64 / s_rate >= 5.4, "the call is complete");
+        let loud = |from: f64, to: f64| {
+            let w = &mic[(from * rate) as usize..(to * rate) as usize];
+            w.iter().filter(|s| s.abs() > 0.05).count() as f64 / w.len() as f64
+        };
+        assert!(loud(0.0, 2.7) < 0.01, "silence until the mic opened");
+        assert!(
+            loud(3.3, 5.3) > 0.5,
+            "the mic opened at 3 s and its track is silent: {:.3}",
+            loud(3.3, 5.3)
+        );
+    }
+
+    /// Fed faster than real time: the worker only reads the buffers.
+    #[test]
+    #[serial]
+    fn a_meeting_without_a_mic_frees_what_it_has_written() {
+        let primary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let secondary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let session = start_mix(&primary, &secondary, 5.0);
+        let fed = RATE * 40;
+        secondary.lock().unwrap().resize(fed, 0.1);
+        thread::sleep(Duration::from_secs(3));
+        let held = secondary.lock().unwrap().len();
+        let result = session.stop();
+        let (system, rate) = track_pcm(&result.dir, "audio_system");
+        let _ = std::fs::remove_dir_all(&result.dir);
+        assert!(held < fed / 2, "{held} of {fed} samples still in RAM");
+        assert!((system.len() as f64 / rate - 40.0).abs() < 0.1);
     }
 
     /// 2026-11-09: a meeting whose transcriber never produced text left a
