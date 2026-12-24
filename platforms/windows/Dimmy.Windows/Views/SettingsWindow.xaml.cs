@@ -4517,7 +4517,7 @@ public sealed partial class SettingsWindow : Window
                 if (refresh.Ok)
                 {
                     ShowInfoBar(LicenseBuyInfoBar, InfoBarSeverity.Success,
-                        $"Plan switched to {tier}. Stripe will issue a prorated invoice automatically.");
+                        $"Plan switched to {tier}. Stripe settled the difference today. A credit left over lowers your next invoices.");
                 }
                 else
                 {
