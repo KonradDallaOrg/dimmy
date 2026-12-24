@@ -99,6 +99,9 @@ const ENVIRONMENTAL: &[&str] = &[
     "not_installed",
     "offline",
     "cancelled",
+    "connector_not_authorised",
+    "duplicate_title",
+    "not_configured",
 ];
 
 pub fn is_environmental(kind: &str) -> bool {
@@ -329,6 +332,9 @@ mod tests {
     fn environment_failures_are_warnings_and_bugs_are_errors() {
         assert!(is_environmental("network"));
         assert!(is_environmental("rate_limit"));
+        assert!(is_environmental("connector_not_authorised"));
+        assert!(is_environmental("duplicate_title"));
+        assert!(!is_environmental("no_json"));
         assert!(!is_environmental("model_load"));
         assert!(!is_environmental("unknown"));
         assert!(!is_environmental("cli_exit"));

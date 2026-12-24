@@ -16165,7 +16165,7 @@ pub unsafe extern "C" fn dimmy_calendar_status(out_buf: *mut c_char, buf_len: c_
 /// Candidate invites for a meeting, best first.
 ///
 /// `{"ok":true,"candidates":[{event,overlap_mins,coverage_pct,match_kind}]}`
-/// or `{"ok":false,"error":"..."}`. An empty candidate list with `ok:true`
+/// or `{"ok":false,"kind":"...","error":"..."}`. An empty candidate list with `ok:true`
 /// means the day was read and nothing lined up — a different thing from a
 /// failure, and the host says something different for each.
 ///
@@ -16231,14 +16231,14 @@ pub unsafe extern "C" fn dimmy_calendar_candidates(
             serde_json::json!({ "ok": true, "candidates": ranked }).to_string()
         }
         Err(e) => {
-            log(&format!("[Calendar] fetch failed: {}", e));
+            log(&format!("[Calendar] fetch failed ({}): {}", e.kind, e));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                e.kind,
                 "calendar",
-                &e.to_string(),
+                "",
             );
-            serde_json::json!({ "ok": false, "error": format!("{}", e) }).to_string()
+            serde_json::json!({ "ok": false, "kind": e.kind, "error": e.message }).to_string()
         }
     };
     write_to_buf(&json, out_buf, buf_len)

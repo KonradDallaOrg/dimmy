@@ -47,9 +47,11 @@
 //! Nothing here is ever fed to telemetry. Attendee names and addresses
 //! are personal data; see the privacy rules in CLAUDE.md.
 
-use crate::error::TranscribeError;
+use crate::error::{IntegrationError, TranscribeError};
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
 use std::time::Duration;
 
 /// How long the CLI round trip may take before we give up and report no
@@ -148,8 +150,8 @@ pub struct Candidate {
 pub struct ConnectorStatus {
     pub available: bool,
     /// Stable machine-readable cause, for the host to map to its own copy:
-    /// `ok`, `cli_missing`, `not_logged_in`, `connector_not_authorised`,
-    /// `probe_failed`.
+    /// `ok`, `cli_missing`, `not_logged_in`, `rate_limit`,
+    /// `connector_not_authorised`, `probe_failed`.
     pub reason: String,
     /// Which calendars the connector reaches, as the user knows them
     /// ("Microsoft 365", "Google Calendar"), so Settings can say what is
@@ -396,8 +398,11 @@ Answer with ONE JSON object and nothing else, no prose, no code fence:\n\
 \"attendee_count\":<how many were invited>,\
 \"attendees\":[{{\"name\":\"<display name or empty>\",\"email\":\"<address>\"}}],\
 \"organizer\":\"<display name or empty>\"}}]}}\n\n\
-If no connector is authorised, or it returns nothing, answer exactly:\n\
-{{\"ok\":false,\"error\":\"<short reason>\"}}"
+If the calendar was read and the day has no events, answer exactly:\n\
+{{\"ok\":true,\"events\":[]}}\n\n\
+If no connector is authorised, or it could not be read, answer exactly one of:\n\
+{{\"ok\":false,\"error\":\"not_authorised\"}}\n\
+{{\"ok\":false,\"error\":\"failed\"}}"
     )
 }
 
@@ -450,20 +455,27 @@ pub fn extract_json(raw: &str) -> Option<&str> {
 }
 
 /// Parse a CLI answer into events, rejecting anything shaped wrong.
-pub fn parse_events(raw: &str) -> Result<Vec<CalendarEvent>, TranscribeError> {
-    let json = extract_json(raw)
-        .ok_or_else(|| TranscribeError::Network("calendar: no JSON in CLI answer".into()))?;
-    let env: FetchEnvelope = serde_json::from_str(json)
-        .map_err(|e| TranscribeError::Network(format!("calendar: bad JSON ({e})")))?;
+///
+/// The answer itself never enters the error: a model asked for a reason
+/// answers with the neighbouring appointments, and serde quotes the value
+/// it could not read.
+pub fn parse_events(raw: &str) -> Result<Vec<CalendarEvent>, IntegrationError> {
+    let json = extract_json(raw).ok_or_else(|| {
+        IntegrationError::new("no_json", "Claude answered without any calendar data")
+    })?;
+    let env: FetchEnvelope = serde_json::from_str(json).map_err(|_| {
+        IntegrationError::new("bad_json", "Claude's calendar answer could not be read")
+    })?;
     if !env.ok {
-        let why = if env.error.is_empty() {
-            "connector reported a failure".to_string()
+        let why = env.error.to_ascii_lowercase();
+        return Err(if why.contains("authori") {
+            IntegrationError::new(
+                "connector_not_authorised",
+                "the calendar connector is not authorised in the Claude CLI",
+            )
         } else {
-            // Truncated for the same reason every provider error is:
-            // an upstream message is untrusted and may carry a token.
-            env.error.chars().take(200).collect::<String>()
-        };
-        return Err(TranscribeError::Network(format!("calendar: {why}")));
+            IntegrationError::new("connector_failed", "the calendar could not be read")
+        });
     }
     // A zero-length day is a legitimate answer, an event with no span is not.
     let events: Vec<CalendarEvent> = env
@@ -492,74 +504,55 @@ fn hide_console(_cmd: &mut Command) {}
 /// non-interactive session has nobody to answer the prompt. Verified on
 /// 2026-09-23 — without it the CLI answers "the call was blocked because
 /// permission is missing" and returns no data.
-fn run_cli(prompt: &str, timeout: Duration) -> Result<String, TranscribeError> {
-    let binary = crate::claude_code::detect_binary()
-        .ok_or_else(|| TranscribeError::Network("calendar: claude CLI not installed".into()))?;
+fn run_cli(prompt: &str, timeout: Duration) -> Result<String, IntegrationError> {
+    let binary = crate::claude_code::detect_binary().ok_or_else(|| {
+        IntegrationError::new("not_installed", "the Claude Code CLI is not installed")
+    })?;
     if !crate::claude_code::has_credentials() {
-        return Err(TranscribeError::Network(
-            "calendar: claude CLI not logged in".into(),
-        ));
+        return Err(cli_error(&crate::claude_code::ClaudeCodeError::NotLoggedIn));
     }
+    run_binary(&binary, prompt, timeout)
+}
 
-    let mut cmd = Command::new(&binary);
+fn run_binary(
+    binary: &std::path::Path,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<String, IntegrationError> {
+    use crate::claude_code::ClaudeCodeError;
+    use crate::cli_runner::RunError;
+
+    let mut cmd = Command::new(binary);
     cmd.arg("--print");
     cmd.arg("--output-format");
     cmd.arg("text");
     cmd.arg("--permission-mode");
     cmd.arg("bypassPermissions");
-    cmd.stdin(Stdio::piped());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
     hide_console(&mut cmd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| TranscribeError::Network(format!("calendar: spawn failed ({e})")))?;
-
-    // Drop the handle after writing so the CLI sees EOF and starts
-    // generating — same contract as `claude_code::run_blocking`.
-    match child.stdin.take() {
-        Some(mut stdin) => {
-            use std::io::Write;
-            if let Err(e) = stdin.write_all(prompt.as_bytes()) {
-                let _ = child.kill();
-                return Err(TranscribeError::Network(format!(
-                    "calendar: stdin write ({e})"
-                )));
-            }
-            drop(stdin);
-        }
-        None => {
-            let _ = child.kill();
-            return Err(TranscribeError::Network("calendar: no stdin handle".into()));
-        }
+    let out =
+        crate::cli_runner::run(&mut cmd, prompt.as_bytes(), timeout).map_err(|e| match e {
+            RunError::Timeout => cli_error(&ClaudeCodeError::Timeout),
+            RunError::Spawn(e) => cli_error(&ClaudeCodeError::Spawn(e)),
+        })?;
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    // The exit code decides. Read as an answer, "You've hit your weekly
+    // limit" was "no JSON" here (RUST-1J) and "connector not authorised" in
+    // Settings, which sent the user to fix the wrong thing.
+    if !out.status.success() {
+        let code = out.status.code().unwrap_or(-1);
+        return Err(cli_error(&crate::claude_code::failure(
+            &said,
+            code,
+            crate::cli_runner::excerpt(&out.stderr),
+        )));
     }
+    Ok(said)
+}
 
-    // std::process::Child has no timed wait, so poll at the same 100 ms
-    // granularity claude_code.rs settled on. A wedged CLI must never
-    // become a thread Dimmy waits on for ever.
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    return Err(TranscribeError::Network("calendar: CLI timed out".into()));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                return Err(TranscribeError::Network(format!("calendar: wait ({e})")));
-            }
-        }
-    }
-
-    let out = child
-        .wait_with_output()
-        .map_err(|e| TranscribeError::Network(format!("calendar: output ({e})")))?;
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+/// A CLI failure in the words the recap path already uses for it.
+fn cli_error(e: &crate::claude_code::ClaudeCodeError) -> IntegrationError {
+    IntegrationError::new(crate::claude_code::error_category(e), e.to_string())
 }
 
 /// Is the borrowed connector usable? One cheap turn that asks only for
@@ -574,15 +567,26 @@ pub fn probe_connector() -> ConnectorStatus {
     let prompt = "List the exact names of the MCP tools you have available whose name \
 contains \"calendar\" (case-insensitive). Answer with one name per line and nothing \
 else. If you have none, answer exactly: NONE";
-    let raw = match run_cli(prompt, Duration::from_secs(60)) {
+    status_from_probe(run_cli(prompt, Duration::from_secs(60)))
+}
+
+fn status_from_probe(answer: Result<String, IntegrationError>) -> ConnectorStatus {
+    let raw = match answer {
         Ok(r) => r,
+        Err(e) if matches!(e.kind, "rate_limit" | "not_logged_in") => {
+            return ConnectorStatus::unavailable(e.kind)
+        }
         Err(_) => return ConnectorStatus::unavailable("probe_failed"),
     };
-    let lower = raw.to_ascii_lowercase();
     // A connector that is configured but unauthorised reports no tools at
     // all — that is the state the CLI was in before `/mcp` was run, and
     // it is indistinguishable from "not installed" except by this answer.
-    if lower.contains("calendar_search") || lower.contains("calendar") && !lower.contains("none") {
+    // A tool name is one word with underscores; "I have no calendar tools"
+    // is not a connection.
+    let has_tool = raw
+        .split_whitespace()
+        .any(|w| w.contains('_') && w.to_ascii_lowercase().contains("calendar"));
+    if has_tool {
         ConnectorStatus {
             available: true,
             reason: "ok".to_string(),
@@ -626,7 +630,7 @@ pub fn fetch_day(
     day_iso: &str,
     tz_offset_mins: i32,
     window: Option<(i64, i64)>,
-) -> Result<Vec<CalendarEvent>, TranscribeError> {
+) -> Result<Vec<CalendarEvent>, IntegrationError> {
     assert!(!day_iso.is_empty(), "day must not be empty");
     // Naming the recording's own window turns "enrich six events" into
     // "enrich one", which is the difference between a model that makes
@@ -1029,6 +1033,79 @@ mod tests {
         assert!(err.contains("not authorised"), "got {err}");
     }
 
+    /// RUST-1J: the prompt said "or it returns nothing" under `ok:false`, so
+    /// a free day came back as a failure that quoted the neighbouring events.
+    #[test]
+    fn a_free_day_is_asked_for_as_an_answer_not_as_a_failure() {
+        let p = fetch_prompt("2026-12-11", "", "");
+        assert!(p.contains(r#"{"ok":true,"events":[]}"#), "{p}");
+        assert!(!p.contains("or it returns nothing"), "{p}");
+    }
+
+    /// A model that quotes the calendar in its reason (seen in RUST-1J), or
+    /// in a value serde rejects, must not get it into the error.
+    #[test]
+    fn an_answer_never_travels_in_the_error() {
+        for (raw, kind) in [
+            (
+                r#"{"ok":false,"error":"No events; the nearest is Rossi 12:00-12:30"}"#,
+                "connector_failed",
+            ),
+            (
+                r#"{"ok":false,"error":"Rossi has not authorized the connector"}"#,
+                "connector_not_authorised",
+            ),
+            (r#"{"ok":true,"events":"Rossi 12:00"}"#, "bad_json"),
+            ("Rossi at 12:00", "no_json"),
+        ] {
+            let err = parse_events(raw).unwrap_err();
+            assert_eq!(err.kind, kind, "{raw}");
+            assert!(!err.message.contains("Rossi"), "{}", err.message);
+            assert!(!err.message.contains("12:00"), "{}", err.message);
+        }
+    }
+
+    /// RUST-1J: all four "no JSON" answers on the one machine we could read
+    /// were the CLI saying the plan's allowance was spent.
+    #[cfg(unix)]
+    #[test]
+    fn a_spent_subscription_is_not_an_answer() {
+        let cli = crate::claude_code::tests::fake_cli(
+            "cal-limit",
+            "You've hit your 5-hour limit · resets 2:50pm (Europe/Rome)\n",
+            1,
+        );
+        let err = run_binary(&cli, "p", Duration::from_secs(20)).unwrap_err();
+        assert_eq!(err.kind, "rate_limit");
+        // Settings used to answer this with "authorise the connector".
+        assert_eq!(status_from_probe(Err(err)).reason, "rate_limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_cli_is_a_failure_even_when_it_prints_json() {
+        let cli = crate::claude_code::tests::fake_cli("cal-exit", "{\"ok\":true}", 1);
+        let err = run_binary(&cli, "p", Duration::from_secs(20)).unwrap_err();
+        assert_eq!(err.kind, "exit_nonzero");
+
+        let cli = crate::claude_code::tests::fake_cli("cal-ok", "{\"ok\":true}", 0);
+        let said = run_binary(&cli, "p", Duration::from_secs(20)).expect("exit 0 is an answer");
+        assert_eq!(said, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn a_sentence_about_calendars_is_not_a_connection() {
+        let s = |a: &str| status_from_probe(Ok(a.to_string()));
+        assert_eq!(
+            s("I don't have any MCP tools whose name contains \"calendar\".").reason,
+            "connector_not_authorised"
+        );
+        assert_eq!(s("NONE").reason, "connector_not_authorised");
+        let ok = s("mcp__claude_ai_Google_Calendar__list_events");
+        assert!(ok.available);
+        assert_eq!(ok.providers, vec!["Google Calendar".to_string()]);
+    }
+
     #[test]
     fn an_empty_day_is_a_success() {
         let events = parse_events(r#"{"ok":true,"events":[]}"#).expect("parses");
@@ -1185,9 +1262,7 @@ mod tests {
 
     #[test]
     fn prose_instead_of_json_is_a_failure_not_a_silent_empty() {
-        let err = parse_events("Non riesco a leggere il calendario.")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("no JSON"), "got {err}");
+        let err = parse_events("Non riesco a leggere il calendario.").unwrap_err();
+        assert_eq!(err.kind, "no_json");
     }
 }

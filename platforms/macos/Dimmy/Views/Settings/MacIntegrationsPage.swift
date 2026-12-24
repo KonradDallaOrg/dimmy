@@ -806,6 +806,9 @@ struct MacIntegrationsPage: View {
                 case "not_logged_in":
                     calendarStatusText = "Sign in to your Claude subscription first, under Output."
                     calendarNeedsSetup = false
+                case "rate_limit":
+                    calendarStatusText = "Your Claude plan's usage limit is reached. The calendar works again when it resets."
+                    calendarNeedsSetup = false
                 case "connector_not_authorised":
                     calendarStatusText = "Almost there: the calendar connector still has to be authorised."
                     calendarNeedsSetup = true
