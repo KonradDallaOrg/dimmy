@@ -32,7 +32,7 @@
 //! code here is a line-based markdown → wiki markup translation, and it is
 //! small on purpose — see [`md_to_wiki`].
 
-use crate::error::TranscribeError;
+use crate::error::{IntegrationError, TranscribeError};
 use base64::Engine;
 use serde_json::json;
 
@@ -687,6 +687,34 @@ fn str_field(v: &serde_json::Value, key: &str) -> String {
     }
 }
 
+/// What a refused page means. `answer` can quote the page title, so it is
+/// matched and dropped, never repeated.
+///
+/// Confluence allows one page per title in a space and says so with the same
+/// 400 as a wrong space. Sending a recap a second time is the usual way to
+/// get there (RUST-1R), and "the space may be wrong" sent the user to check
+/// settings that were right.
+fn create_page_error(status: u16, answer: &str) -> IntegrationError {
+    let said = answer.to_ascii_lowercase();
+    if status == 400 && said.contains("already exists") && said.contains("title") {
+        return IntegrationError::new(
+            "duplicate_title",
+            "A page with this title is already in that space. This recap was probably sent \
+             before. To send it again, rename the meeting or delete the old page.",
+        );
+    }
+    let message = match status {
+        400 => "Confluence refused the page (400). The space or parent may be wrong.".to_string(),
+        401 | 403 => "Not allowed to create a page there (401/403).".to_string(),
+        404 => "That space or parent page no longer exists (404).".to_string(),
+        other => format!("Confluence create page failed (HTTP {other})."),
+    };
+    IntegrationError::new(
+        crate::telemetry::sanitize::error_category("", Some(status)),
+        message,
+    )
+}
+
 /// Create the recap page. `space_id` accepts a numeric id or a space key
 /// (including a `~account` personal key) — the FFI resolves keys before
 /// calling, because v2 wants the numeric id.
@@ -698,26 +726,28 @@ pub async fn send_meeting_recap(
     parent_id: &str,
     title: &str,
     markdown: &str,
-) -> Result<CreatedPage, TranscribeError> {
+) -> Result<CreatedPage, IntegrationError> {
     if token.is_empty() {
-        return Err(TranscribeError::Network(
-            "Confluence API token not set".into(),
+        return Err(IntegrationError::new(
+            "not_configured",
+            "Confluence API token not set",
         ));
     }
     if space_id.is_empty() {
-        return Err(TranscribeError::Network(
-            "Confluence destination space not configured".into(),
+        return Err(IntegrationError::new(
+            "not_configured",
+            "Confluence destination space not configured",
         ));
     }
     if title.is_empty() {
-        return Err(TranscribeError::Network("title is empty".into()));
+        return Err(IntegrationError::new("empty_title", "title is empty"));
     }
     if markdown.trim().is_empty() {
-        return Err(TranscribeError::Network("markdown is empty".into()));
+        return Err(IntegrationError::new("empty_recap", "markdown is empty"));
     }
 
     let site = normalize_site(site);
-    let client = http_client()?;
+    let client = http_client().map_err(|e| IntegrationError::new("client", e.to_string()))?;
     let base = api_base(&client, &site).await;
     let mut body = json!({
         "spaceId": space_id,
@@ -736,7 +766,10 @@ pub async fn send_meeting_recap(
         .json(&body)
         .send()
         .await
-        .map_err(|e| TranscribeError::Network(format!("Confluence create page: {e}")))?;
+        .map_err(|e| {
+            let kind = if e.is_timeout() { "timeout" } else { "network" };
+            IntegrationError::new(kind, format!("Confluence create page: {e}"))
+        })?;
 
     let status = resp.status();
     crate::log(&format!(
@@ -744,18 +777,14 @@ pub async fn send_meeting_recap(
         status.as_u16()
     ));
     if !status.is_success() {
-        return Err(TranscribeError::Network(match status.as_u16() {
-            400 => "Confluence refused the page (400). The space or parent may be wrong.".into(),
-            401 | 403 => "Not allowed to create a page there (401/403).".into(),
-            404 => "That space or parent page no longer exists (404).".into(),
-            other => format!("Confluence create page failed (HTTP {other})."),
-        }));
+        let answer = resp.text().await.unwrap_or_default();
+        return Err(create_page_error(status.as_u16(), &answer));
     }
 
     let v: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| TranscribeError::Network(format!("Confluence create decode: {e}")))?;
+        .map_err(|e| IntegrationError::new("decode", format!("Confluence create decode: {e}")))?;
     let id = str_field(&v, "id");
     let webui = v
         .get("_links")
@@ -894,6 +923,22 @@ mod tests {
         assert!(out.contains("# Aprire il ticket"));
         // The AI notice survives as text — it is the one line that must.
         assert!(out.contains("Riassunto generato con AI"));
+    }
+
+    #[test]
+    fn a_recap_sent_twice_is_named_as_such_and_its_title_stays_home() {
+        let twice = create_page_error(
+            400,
+            r#"{"errors":[{"status":400,"code":"INVALID_REQUEST_PARAMETER","title":"A page with this title already exists: A page already exists with the same TITLE in this space","detail":"Rossi contract"}]}"#,
+        );
+        assert_eq!(twice.kind, "duplicate_title");
+        assert!(!twice.message.contains("Rossi"));
+
+        let other = create_page_error(400, r#"{"errors":[{"title":"Invalid space id"}]}"#);
+        assert_eq!(other.kind, "client_error");
+        assert!(other.message.contains("space or parent"));
+        assert_eq!(create_page_error(403, "").kind, "auth");
+        assert_eq!(create_page_error(503, "").kind, "server_error");
     }
 
     #[test]

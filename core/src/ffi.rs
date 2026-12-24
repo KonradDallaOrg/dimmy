@@ -6749,12 +6749,15 @@ pub unsafe extern "C" fn dimmy_confluence_send_recap(
             serde_json::json!({ "ok": true, "id": page.id, "url": page.url })
         }
         Err(e) => {
-            log(&format!("[Confluence] recap send failed: {}", e));
+            log(&format!(
+                "[Confluence] recap send failed ({}): {}",
+                e.kind, e
+            ));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                e.kind,
                 "confluence",
-                &e.to_string(),
+                "",
             );
             serde_json::json!({ "ok": false, "error": e.to_string() })
         }
