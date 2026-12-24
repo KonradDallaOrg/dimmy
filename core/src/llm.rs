@@ -808,6 +808,12 @@ Process the following transcription. Output ONLY the transformed text, nothing e
             crate::claude_code::ClaudeCodeError::Timeout => {
                 crate::error::LlmError::Network("claude-code timeout".to_string())
             }
+            // Same shape as a cloud provider's quota, so the host says "limit
+            // reached" (-7) instead of "HTTP 1".
+            crate::claude_code::ClaudeCodeError::UsageLimit => crate::error::LlmError::Api {
+                status: 429,
+                body: String::new(),
+            },
             _ => crate::error::LlmError::Network("claude-code error".to_string()),
         });
     }
@@ -1336,6 +1342,12 @@ pub async fn process_raw_prompt(
             crate::claude_code::ClaudeCodeError::Timeout => {
                 crate::error::LlmError::Network("claude-code timeout".to_string())
             }
+            // Same shape as a cloud provider's quota, so the host says "limit
+            // reached" (-7) instead of "HTTP 1".
+            crate::claude_code::ClaudeCodeError::UsageLimit => crate::error::LlmError::Api {
+                status: 429,
+                body: String::new(),
+            },
             crate::claude_code::ClaudeCodeError::Spawn(_)
             | crate::claude_code::ClaudeCodeError::InvalidUtf8 => {
                 crate::error::LlmError::Network("claude-code spawn failed".to_string())

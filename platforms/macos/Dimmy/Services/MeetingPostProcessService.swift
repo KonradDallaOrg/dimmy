@@ -62,8 +62,8 @@ enum MeetingPostProcessService {
                     // subscription sign-in that expired / was revoked.
                     return "Recap sign-in is missing or expired. Open Settings → Recap (API key), or if you use a Claude/Codex/Kimi subscription open Settings → Integrations and sign in again."
                 case .rateLimited:
-                    // -7: 429 — too many requests this minute.
-                    return "Recap rate limited (429). Try again in a minute, or pick a faster model in Settings → Recap."
+                    // -7: 429, or a subscription CLI whose allowance is spent.
+                    return "Recap rate limit reached (429). Try again in a minute. If you use a subscription, its 5-hour or weekly limit has to reset first."
                 case .networkError:
                     // -8: socket / DNS / TLS error reaching the
                     // recap endpoint. Network problem, not auth.

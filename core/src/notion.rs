@@ -177,6 +177,15 @@ async fn map_http_error(resp: reqwest::Response) -> TranscribeError {
     TranscribeError::Network(format!("Notion API {}: {}", status, truncated))
 }
 
+/// The HTTP status inside a `map_http_error` message. Telemetry gets this and
+/// never the message: Notion's own text names the user's pages and databases,
+/// and its "request failed:" prefix walks through the prose filter.
+pub fn reported_status(e: &TranscribeError) -> Option<u16> {
+    let text = e.to_string();
+    let (_, rest) = text.split_once("Notion API ")?;
+    rest.get(..3)?.parse().ok()
+}
+
 /// Verify the token works by calling `GET /v1/users/me`. Cheap (<200 ms
 /// typical) and confirms the token is valid + the integration's bot
 /// can authenticate. Returns workspace + bot name for display.
@@ -551,6 +560,16 @@ fn truncate_title(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_status_of_a_refusal_is_for_telemetry() {
+        let refused = TranscribeError::Network(
+            "Notion API 404 Not Found: Could not find page \"Rossi 500\"".into(),
+        );
+        assert_eq!(reported_status(&refused), Some(404));
+        let offline = TranscribeError::Network("Notion create page: timed out".into());
+        assert_eq!(reported_status(&offline), None);
+    }
 
     #[test]
     fn truncate_for_log_under_max() {

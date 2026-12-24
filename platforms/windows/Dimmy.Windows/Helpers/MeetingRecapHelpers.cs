@@ -762,7 +762,7 @@ public static class MeetingRecapHelpers
             -4 => "Local LLM model is not available. Pick a model in Settings → LLM.",
             -5 => $"Recap model '{modelHint}' is not supported by the recap endpoint. Pick a different model in Settings → Recap.",
             -6 => "Recap sign-in is missing or expired. Open Settings > Recap (API key) or Settings > Integrations to sign in to your Claude/Codex/Kimi subscription again.",
-            -7 => "Recap rate limited (429). Try again in a minute, or pick a faster model.",
+            -7 => "Recap rate limit reached (429). Try again in a minute. If you use a subscription, its 5-hour or weekly limit has to reset first.",
             -8 => "Network error reaching the recap endpoint. Check your connection.",
             -9 => $"The recap is too large for '{modelHint}' (413). Pick a model with a bigger context, or a higher-tier provider.",
             -10 => $"The recap was cut off at the token limit of '{modelHint}' even after a retry. Pick a larger-context model.",

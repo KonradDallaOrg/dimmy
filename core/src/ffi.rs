@@ -5738,7 +5738,7 @@ pub extern "C" fn dimmy_claude_code_ping() -> c_int {
         Err(ClaudeCodeError::NotLoggedIn) => -2,
         Err(ClaudeCodeError::Spawn(_)) => -3,
         Err(ClaudeCodeError::Timeout) => -4,
-        Err(ClaudeCodeError::NonZeroExit { .. }) => -5,
+        Err(ClaudeCodeError::NonZeroExit { .. } | ClaudeCodeError::UsageLimit) => -5,
         Err(ClaudeCodeError::InvalidUtf8) => -6,
     }
 }
@@ -6790,12 +6790,15 @@ pub unsafe extern "C" fn dimmy_confluence_send_recap(
             serde_json::json!({ "ok": true, "id": page.id, "url": page.url })
         }
         Err(e) => {
-            log(&format!("[Confluence] recap send failed: {}", e));
+            log(&format!(
+                "[Confluence] recap send failed ({}): {}",
+                e.kind, e
+            ));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                e.kind,
                 "confluence",
-                &e.to_string(),
+                "",
             );
             serde_json::json!({ "ok": false, "error": e.to_string() })
         }
@@ -7184,9 +7187,12 @@ pub unsafe extern "C" fn dimmy_notion_send_recap(
             log(&format!("[Notion] send failed: {}", e));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                crate::telemetry::sanitize::error_category(
+                    &e.to_string(),
+                    crate::notion::reported_status(&e),
+                ),
                 "notion",
-                &e.to_string(),
+                "",
             );
             serde_json::json!({
                 "ok": false,
@@ -10308,13 +10314,15 @@ pub unsafe extern "C" fn dimmy_transcribe_file(
                         return false;
                     }
                 };
-                match rt.block_on(crate::transcribe::transcribe_audio(
-                    &api_url,
-                    &model,
-                    &api_key,
-                    &payload.data,
-                    &language_cloud,
-                    "",
+                match crate::transcribe::silence_is_empty(rt.block_on(
+                    crate::transcribe::transcribe_audio(
+                        &api_url,
+                        &model,
+                        &api_key,
+                        &payload.data,
+                        &language_cloud,
+                        "",
+                    ),
                 )) {
                     Ok(t) => {
                         let t = t.trim();
@@ -16206,7 +16214,7 @@ pub unsafe extern "C" fn dimmy_calendar_status(out_buf: *mut c_char, buf_len: c_
 /// Candidate invites for a meeting, best first.
 ///
 /// `{"ok":true,"candidates":[{event,overlap_mins,coverage_pct,match_kind}]}`
-/// or `{"ok":false,"error":"..."}`. An empty candidate list with `ok:true`
+/// or `{"ok":false,"kind":"...","error":"..."}`. An empty candidate list with `ok:true`
 /// means the day was read and nothing lined up — a different thing from a
 /// failure, and the host says something different for each.
 ///
@@ -16272,14 +16280,14 @@ pub unsafe extern "C" fn dimmy_calendar_candidates(
             serde_json::json!({ "ok": true, "candidates": ranked }).to_string()
         }
         Err(e) => {
-            log(&format!("[Calendar] fetch failed: {}", e));
+            log(&format!("[Calendar] fetch failed ({}): {}", e.kind, e));
             crate::telemetry::report(
                 crate::telemetry::Subsystem::Integration,
-                crate::telemetry::sanitize::error_category(&e.to_string(), None),
+                e.kind,
                 "calendar",
-                &e.to_string(),
+                "",
             );
-            serde_json::json!({ "ok": false, "error": format!("{}", e) }).to_string()
+            serde_json::json!({ "ok": false, "kind": e.kind, "error": e.message }).to_string()
         }
     };
     write_to_buf(&json, out_buf, buf_len)

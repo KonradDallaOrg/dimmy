@@ -227,7 +227,7 @@ public static class DimmyNative
 
     /// <summary>
     /// Whether calendar context can be used right now:
-    /// <c>{"available":bool,"reason":"ok|disabled|cli_missing|not_logged_in|connector_not_authorised|probe_failed"}</c>.
+    /// <c>{"available":bool,"reason":"ok|disabled|cli_missing|not_logged_in|rate_limit|connector_not_authorised|probe_failed"}</c>.
     /// SLOW — spawns a CLI turn, so never call this on the UI thread.
     /// </summary>
     public static string? CalendarStatus() =>

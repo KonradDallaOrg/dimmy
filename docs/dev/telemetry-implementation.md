@@ -208,7 +208,8 @@ below runs before `apply_consent` turns the pipeline on.
   (= kind), `provider` (= engine). `detail` goes in the `detail` extra through
   the prose + secret + account-name filters. Level `warning` for
   environmental kinds (`network`, `timeout`, `auth`, `rate_limit`,
-  `too_large`, `not_logged_in`, `not_installed`, `offline`, `cancelled`),
+  `too_large`, `not_logged_in`, `not_installed`, `offline`, `cancelled`,
+  `connector_not_authorised`, `duplicate_title`, `not_configured`),
   `error` otherwise. At most 3 events per fingerprint per process.
   - Call sites: dictation STT, dictation LLM, recap, command mode, meeting
     (start, chunk STT on the transcription thread, finalize, STT-thread spawn,
@@ -223,7 +224,18 @@ below runs before `apply_consent` turns the pipeline on.
     `the_capture_loop_never_calls_the_host_or_telemetry` forbids
     `telemetry::report(` inside the loop.
   - A subscription CLI exit code arrives as `LlmError::Api { status: <100 }`;
-    it is reported as kind `cli_exit`, not as "HTTP 1".
+    it is reported as kind `cli_exit`, not as "HTTP 1". A `claude` whose plan
+    allowance is spent also exits 1; `claude_code::failure` reads its text and
+    it is `rate_limit` everywhere (recap, dictation, calendar).
+  - **Calendar, Confluence and Notion send the kind only, never a `detail`.** Their
+    answers can quote the user's calendar or page titles (RUST-1J carried
+    event times). `error::IntegrationError` keeps the two apart: `kind` for
+    telemetry, `message` for the user and the local log. Calendar kinds:
+    `not_installed`, `not_logged_in`, `rate_limit`, `exit_nonzero`, `timeout`,
+    `spawn`, `no_json`, `bad_json`, `connector_not_authorised`,
+    `connector_failed`. Confluence kinds: `duplicate_title`, `auth`,
+    `not_found`, `client_error`, `server_error`, `network`, `timeout`,
+    `decode`, `not_configured`.
 - **Failure events mirrored from `track()`** (`report::failure_of`): a PostHog
   event that already says something failed also goes to Sentry —
   `model.download_completed{success:false}`, `license.activation_failed`,

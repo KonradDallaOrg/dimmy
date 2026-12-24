@@ -881,6 +881,19 @@ pub fn cloud_chunk_samples(
     samples
 }
 
+/// One chunk of a longer recording with nobody speaking is no text, not a
+/// failed request. Deepgram and Gemini answer it with `Empty`, the
+/// OpenAI-style providers with an empty string; both must let the other
+/// chunks through.
+pub fn silence_is_empty(
+    chunk: Result<String, crate::error::TranscribeError>,
+) -> Result<String, crate::error::TranscribeError> {
+    match chunk {
+        Err(crate::error::TranscribeError::Empty) => Ok(String::new()),
+        other => other,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn transcribe_chunked(
     api_url: &str,
@@ -932,8 +945,9 @@ pub async fn transcribe_chunked(
                 body: format!("chunk {}/{}: {}", i + 1, total, e),
             })?;
 
-        let text =
-            transcribe_audio(api_url, model, api_key, &payload.data, language, prompt).await?;
+        let text = silence_is_empty(
+            transcribe_audio(api_url, model, api_key, &payload.data, language, prompt).await,
+        )?;
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             results.push(trimmed.to_string());
@@ -950,6 +964,17 @@ pub async fn transcribe_chunked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_chunk_does_not_fail_the_recording() {
+        use crate::error::TranscribeError;
+        assert_eq!(
+            silence_is_empty(Err(TranscribeError::Empty)).expect("silence"),
+            ""
+        );
+        assert_eq!(silence_is_empty(Ok("ciao".into())).expect("text"), "ciao");
+        assert!(silence_is_empty(Err(TranscribeError::Network("x".into()))).is_err());
+    }
 
     // ── Deepgram URL composition ────────────────────────────────────
 

@@ -1305,10 +1305,18 @@ pub fn save_config_file(cfg: &AppConfig) {
                 crate::telemetry::Subsystem::Config,
                 "save_failed",
                 "",
-                &e.to_string(),
+                &io_error_code(&e),
             );
         }
     }
+}
+
+/// An I/O error as a word and the OS code (`permissiondenied-5`). The OS
+/// sentence is in the user's language and the prose filter redacts it, so
+/// RUST-1S reached Sentry with no cause at all.
+fn io_error_code(e: &std::io::Error) -> String {
+    let kind = crate::telemetry::report::slug(&format!("{:?}", e.kind()));
+    format!("{}-{}", kind, e.raw_os_error().unwrap_or(0))
 }
 
 /// Replace `path` with `bytes` so a crash or power loss mid-write leaves
@@ -2711,6 +2719,14 @@ mod config_file_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_io_error_keeps_its_cause_through_the_prose_filter() {
+        let denied = std::io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        let code = io_error_code(&denied);
+        assert!(code.starts_with("permissiondenied-"), "{code}");
+        assert!(!code.contains(' '), "{code}");
+    }
 
     #[test]
     fn only_stable_tags_are_not_prerelease() {
