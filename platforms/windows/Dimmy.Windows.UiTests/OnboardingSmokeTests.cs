@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
@@ -22,13 +24,14 @@ namespace Dimmy.Windows.UiTests;
 /// tree state — AutomationIds added to the key XAML controls are the
 /// contract these tests rely on.
 ///
-/// These tests do NOT hit the network (no model download) and do NOT
+/// These tests do NOT hit the network (see OfflineStart) and do NOT
 /// complete onboarding (so they don't write .onboarding_done). The
 /// build pipeline restores prior state in teardown as best-effort.
 /// </summary>
 public class OnboardingSmokeTests : IDisposable
 {
     private readonly ITestOutputHelper _output;
+    private readonly TcpListener _silentProxy = new(IPAddress.Loopback, 0);
     private Application? _app;
 
     private static readonly TimeSpan WindowTimeout = TimeSpan.FromSeconds(15);
@@ -39,6 +42,7 @@ public class OnboardingSmokeTests : IDisposable
         _output = output;
         KillDimmy();
         ResetOnboardingMarker();
+        _silentProxy.Start();
     }
 
     public void Dispose()
@@ -52,6 +56,7 @@ public class OnboardingSmokeTests : IDisposable
         }
         catch { /* best-effort */ }
         KillDimmy();
+        _silentProxy.Stop();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────
@@ -105,11 +110,27 @@ public class OnboardingSmokeTests : IDisposable
     {
         var exe = LocateDimmyExe();
         _output.WriteLine($"Launching: {exe}");
-        _app = Application.Launch(exe);
+        _app = Application.Launch(OfflineStart(exe));
         var window = _app.GetMainWindow(automation, WindowTimeout)
             ?? throw new InvalidOperationException("main window did not appear");
         _output.WriteLine($"Main window: title='{window.Title}' class={window.ClassName}");
         return window;
+    }
+
+    /// The wizard starts its model downloads (2.4 GB of Parakeet, the whisper
+    /// base) as soon as its window opens. Send them to a proxy that accepts
+    /// the connection and never answers: both HTTP clients, the core's reqwest
+    /// and .NET's HttpClient, read these variables. The downloads stay pending
+    /// instead of failing, because a failed one enables Continue ("Try again").
+    private ProcessStartInfo OfflineStart(string exe)
+    {
+        var silent = $"http://{_silentProxy.LocalEndpoint}";
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+        start.Environment["HTTPS_PROXY"] = silent;
+        start.Environment["HTTP_PROXY"] = silent;
+        start.Environment["ALL_PROXY"] = silent;
+        start.Environment.Remove("NO_PROXY");
+        return start;
     }
 
     /// <summary>Find a descendant by AutomationId, waiting up to ElementTimeout.</summary>
