@@ -239,7 +239,7 @@ pub fn failure_of(event: &super::Event) -> Option<(Subsystem, String, &'static s
         E::MeetingTranscriptionUnavailable { engine, reason } => {
             r(Subsystem::Meeting, reason, engine)
         }
-        E::MeetingCaptureRatio { ratio_bucket } if *ratio_bucket != "ge_95" => {
+        E::MeetingCaptureRatio { ratio_bucket, .. } if *ratio_bucket != "ge_95" => {
             r(Subsystem::Meeting, "capture_ratio_low", ratio_bucket)
         }
         // Dictation records the mic only, so the bucket, not the source, is
@@ -277,10 +277,47 @@ pub fn failure_of(event: &super::Event) -> Option<(Subsystem, String, &'static s
     }
 }
 
+/// The `detail` of a mirrored event. Identifier text (`[a-z0-9_/.-]`): the
+/// Sentry scrub replaces anything that reads as prose.
+pub fn failure_detail(event: &super::Event) -> String {
+    match event {
+        super::Event::MeetingCaptureRatio {
+            mic_pct,
+            system_pct,
+            mic_open_bucket,
+            ..
+        } => format!("mic_{mic_pct}/system_{system_pct}/mic_open_{mic_open_bucket}"),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::telemetry::Event;
+
+    #[test]
+    fn a_low_meeting_capture_says_which_source_fell_short() {
+        // RUST-1Z and RUST-29 carried the bucket and nothing else.
+        let e = Event::MeetingCaptureRatio {
+            ratio_bucket: "lt_50",
+            mic_pct: 0,
+            system_pct: 40,
+            mic_open_bucket: "never",
+        };
+        assert_eq!(
+            failure_of(&e),
+            Some((Subsystem::Meeting, "capture_ratio_low".to_string(), "lt_50")),
+            "the fingerprint of the existing issues"
+        );
+        assert_eq!(failure_detail(&e), "mic_0/system_40/mic_open_never");
+        #[cfg(feature = "telemetry-sentry")]
+        assert_eq!(
+            crate::telemetry::sentry_pipeline::redact_prose(&failure_detail(&e)),
+            failure_detail(&e),
+            "the scrub filter keeps it"
+        );
+    }
 
     #[test]
     fn one_failure_is_one_fingerprint() {
@@ -359,12 +396,18 @@ mod tests {
         );
         assert_eq!(
             failure_of(&Event::MeetingCaptureRatio {
-                ratio_bucket: "ge_95"
+                ratio_bucket: "ge_95",
+                mic_pct: 100,
+                system_pct: 100,
+                mic_open_bucket: "250_500",
             }),
             None
         );
         assert!(failure_of(&Event::MeetingCaptureRatio {
-            ratio_bucket: "lt_50"
+            ratio_bucket: "lt_50",
+            mic_pct: 0,
+            system_pct: 40,
+            mic_open_bucket: "never",
         })
         .is_some());
     }

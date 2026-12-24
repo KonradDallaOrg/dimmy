@@ -281,6 +281,25 @@ real worker and sinks fed at hardware pace: a mic at 25% of real time wrote
 1.27 s of a 5 s call before the fix) and `audio.rs`
 `the_reopen_seed_is_not_the_mic_coming_back`.
 
+### A mic that opens late (2026-12-24)
+
+With no mic at all the writer clocks on the system track, decided once 2 s
+of system audio arrived and the mic buffer was still empty. That decision
+used to be final. Since `dd8acc33` a mic that failed to open is tried again
+after 2 s or more, so it could open after the decision, and then nothing it
+delivered was written: its samples went to the start of its buffer, behind
+the position the writer had already reached. `audio_mic` was silent for the
+rest of the meeting, and so was the user in the mix and in the transcript.
+
+The first mic sample now ends that state. Silence goes in front of it up to
+what is already on disk, and the mic is the clock from there on. While there
+is no mic the system buffer is also reclaimed (the reclaim step used to
+drain the empty mic buffer and free nothing), which keeps that silence
+bounded.
+
+Guards: `a_mic_that_opens_after_the_no_mic_latch_is_recorded_where_it_was_spoken`
+and `a_meeting_without_a_mic_frees_what_it_has_written`, same module.
+
 ## FREEZE invariants
 
 - The capture loop of `worker_loop` (everything before the `ORDER MATTERS`

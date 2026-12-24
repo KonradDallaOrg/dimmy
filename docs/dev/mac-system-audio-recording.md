@@ -208,9 +208,9 @@ field instead of silently shipping distorted audio:
 
 1. **Meeting capture-ratio guard** — `meeting.rs` `~L2844-2864`, at stop, after
    the sinks are finalized. Compares audio actually written (`total_written /
-   device_sample_rate`) against the **real active recording time** (elapsed −
-   paused). Healthy ≈ 1.0; the HFP 3× bug is ~0.33. `< 0.85` ⇒ `[Meeting] WARN
-   capture ratio …%`. Telemetry `Event::MeetingCaptureRatio { ratio_bucket }`
+   device_sample_rate`) against the **real active recording time** (from the
+   first samples, minus paused; from the start when the mic never opened). Healthy ≈ 1.0; the HFP 3× bug is ~0.33. `< 0.85` ⇒ `[Meeting] WARN
+   capture ratio …%`. Telemetry `Event::MeetingCaptureRatio`
    (`meeting.capture_ratio`, buckets `lt_50|50_85|85_95|ge_95`) is sent for
    every ratio, not only a low one. WARN-not-assert: rate drift is
    device-dependent, not a logic bug, and crashing at stop would lose the whole
