@@ -1418,7 +1418,7 @@ private func handleEvent(event: String, payload: [String: Any], appState: AppSta
                 case "auth":
                     hint = "Check your API key in Settings, Providers and keys."
                 case "rate_limit":
-                    hint = "Provider rate limit hit. Wait a moment and retry."
+                    hint = "Provider limit reached. Wait a moment and retry. A subscription limit can take hours to reset."
                 case "network", "timeout":
                     hint = "Check your internet connection."
                 case "model_load":

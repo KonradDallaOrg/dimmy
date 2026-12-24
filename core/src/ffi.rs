@@ -5697,7 +5697,7 @@ pub extern "C" fn dimmy_claude_code_ping() -> c_int {
         Err(ClaudeCodeError::NotLoggedIn) => -2,
         Err(ClaudeCodeError::Spawn(_)) => -3,
         Err(ClaudeCodeError::Timeout) => -4,
-        Err(ClaudeCodeError::NonZeroExit { .. }) => -5,
+        Err(ClaudeCodeError::NonZeroExit { .. } | ClaudeCodeError::UsageLimit) => -5,
         Err(ClaudeCodeError::InvalidUtf8) => -6,
     }
 }

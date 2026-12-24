@@ -726,7 +726,13 @@ pub enum ClaudeCodeError {
     NotLoggedIn,
     Spawn(String),
     Timeout,
-    NonZeroExit { code: i32, stderr_excerpt: String },
+    /// The plan's 5-hour or weekly allowance is spent. Nothing is broken;
+    /// it works again when the window resets.
+    UsageLimit,
+    NonZeroExit {
+        code: i32,
+        stderr_excerpt: String,
+    },
     InvalidUtf8,
 }
 
@@ -742,6 +748,7 @@ impl std::fmt::Display for ClaudeCodeError {
             // category.
             Self::Spawn(_) => write!(f, "Claude Code spawn failed"),
             Self::Timeout => write!(f, "Claude Code call timed out"),
+            Self::UsageLimit => write!(f, "Claude usage limit reached"),
             // Same redaction rule: never the stderr in the Display
             // output. The struct field is for local log only.
             Self::NonZeroExit { code, .. } => write!(f, "Claude Code exit code {}", code),
@@ -751,6 +758,29 @@ impl std::fmt::Display for ClaudeCodeError {
 }
 
 impl std::error::Error for ClaudeCodeError {}
+
+/// Why a call that gave no answer failed.
+///
+/// The CLI prints the reason where the answer would be and exits 1; stderr
+/// stays empty. `said` is that text: it is matched here and never kept.
+/// Seen in the wild: "You've hit your weekly limit · resets 4pm (…)",
+/// "You've hit your 5-hour limit · …"; "usage limit reached" and
+/// "… · Please run /login" are strings in the CLI itself.
+pub fn failure(said: &str, code: i32, stderr_excerpt: String) -> ClaudeCodeError {
+    let s = said.to_ascii_lowercase();
+    if s.contains("limit reached")
+        || (s.contains("limit") && (s.contains("hit your") || s.contains("reached your")))
+    {
+        ClaudeCodeError::UsageLimit
+    } else if s.contains("run /login") {
+        ClaudeCodeError::NotLoggedIn
+    } else {
+        ClaudeCodeError::NonZeroExit {
+            code,
+            stderr_excerpt,
+        }
+    }
+}
 
 /// Run a single Claude Code invocation. Synchronous — blocks the
 /// calling thread for up to `timeout`. The wrapper for async
@@ -916,10 +946,11 @@ pub fn run_blocking(
             output.status.code(),
             excerpt
         ));
-        return Err(ClaudeCodeError::NonZeroExit {
-            code: output.status.code().unwrap_or(-1),
-            stderr_excerpt: excerpt,
-        });
+        return Err(failure(
+            &String::from_utf8_lossy(&output.stdout),
+            output.status.code().unwrap_or(-1),
+            excerpt,
+        ));
     }
 
     let text = match String::from_utf8(output.stdout) {
@@ -1145,8 +1176,9 @@ fn run_blocking_streaming(
             return Err(ClaudeCodeError::Spawn("no stdout handle".into()));
         }
     };
-    // Some(text) = the answer; None = stdout ended without one.
-    let (answer_tx, answer_rx) = std::sync::mpsc::channel::<Option<String>>();
+    // Err = stdout ended without an answer; it carries what the CLI said
+    // instead, for `failure` to read.
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel::<Result<String, String>>();
     let timing = std::sync::Arc::new(std::sync::Mutex::new(StreamTiming::default()));
     let timing_writer = std::sync::Arc::clone(&timing);
     let reader = std::thread::spawn(move || {
@@ -1154,6 +1186,7 @@ fn run_blocking_streaming(
         let mut end = Some(crate::llm::StreamEnd::begin());
         let mut started = false;
         let mut answered = false;
+        let mut said = String::new();
         let mark = |f: fn(&mut StreamTiming) -> &mut Option<u128>| {
             if let Ok(mut t) = timing_writer.lock() {
                 let slot = f(&mut t);
@@ -1231,13 +1264,14 @@ fn run_blocking_streaming(
                             .take(200)
                             .collect();
                         crate::log(&format!("[ClaudeCode] error result: {}", why));
+                        said = why;
                         continue;
                     }
                     if let Some(text) = v["result"].as_str() {
                         if !text.is_empty() && !answered {
                             answered = true;
                             end.take();
-                            let _ = answer_tx.send(Some(text.to_string()));
+                            let _ = answer_tx.send(Ok(text.to_string()));
                         }
                     }
                 }
@@ -1246,7 +1280,7 @@ fn run_blocking_streaming(
         }
         if !answered {
             end.take();
-            let _ = answer_tx.send(None);
+            let _ = answer_tx.send(Err(said));
         }
     });
 
@@ -1258,7 +1292,12 @@ fn run_blocking_streaming(
             tree.kill(&mut child);
             return Err(ClaudeCodeError::Timeout);
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(String::new()),
+    };
+
+    let (answer, said) = match answer {
+        Ok(text) => (Some(text), String::new()),
+        Err(said) => (None, said),
     };
 
     if let Some(text) = answer {
@@ -1305,17 +1344,15 @@ fn run_blocking_streaming(
             status.code(),
             excerpt
         ));
-        return Err(ClaudeCodeError::NonZeroExit {
-            code: status.code().unwrap_or(-1),
-            stderr_excerpt: excerpt,
-        });
+        return Err(failure(&said, status.code().unwrap_or(-1), excerpt));
     }
     // Exit 0 but no result line: treat as a failure rather than hand
     // back an empty recap that reads as a successful one.
-    Err(ClaudeCodeError::NonZeroExit {
-        code: 0,
-        stderr_excerpt: "stream-json produced no result line".into(),
-    })
+    Err(failure(
+        &said,
+        0,
+        "stream-json produced no result line".into(),
+    ))
 }
 
 /// Where a streaming call spends its time, all in ms since the spawn
@@ -1410,6 +1447,7 @@ pub fn error_category(err: &ClaudeCodeError) -> &'static str {
         ClaudeCodeError::NotLoggedIn => "not_logged_in",
         ClaudeCodeError::Spawn(_) => "spawn",
         ClaudeCodeError::Timeout => "timeout",
+        ClaudeCodeError::UsageLimit => "rate_limit",
         ClaudeCodeError::NonZeroExit { .. } => "exit_nonzero",
         ClaudeCodeError::InvalidUtf8 => "invalid_utf8",
     }
@@ -1442,7 +1480,7 @@ pub fn is_claude_code_url(api_url: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1796,6 +1834,7 @@ Options:
         );
         assert_eq!(error_category(&ClaudeCodeError::Spawn("x".into())), "spawn");
         assert_eq!(error_category(&ClaudeCodeError::Timeout), "timeout");
+        assert_eq!(error_category(&ClaudeCodeError::UsageLimit), "rate_limit");
         assert_eq!(
             error_category(&ClaudeCodeError::NonZeroExit {
                 code: 1,
@@ -1827,6 +1866,56 @@ Options:
             status_label(&ClaudeCodeStatus::NotInstalled),
             "not_installed"
         );
+    }
+
+    /// A stand-in `claude`: prints `stdout`, then exits with `code`.
+    #[cfg(unix)]
+    pub(crate) fn fake_cli(name: &str, stdout: &str, code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dimmy-cli-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("out"), stdout).expect("writes the answer");
+        let path = dir.join("claude");
+        let body = format!("#!/bin/sh\ncat '{}/out'\nexit {}\n", dir.display(), code);
+        std::fs::write(&path, body).expect("writes the script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    /// RUST-1F / RUST-1G: a spent subscription read as "exit code 1".
+    #[cfg(unix)]
+    #[test]
+    fn a_spent_subscription_is_a_rate_limit_not_a_mystery_exit() {
+        let cli = fake_cli(
+            "limit",
+            "{\"type\":\"result\",\"is_error\":true,\"result\":\"You've hit your weekly limit · resets 4pm (Europe/Rome)\"}\n",
+            1,
+        );
+        let err = run_blocking_streaming(&cli, "p", "", Duration::from_secs(20), false)
+            .expect_err("a limit is a failure");
+        assert_eq!(error_category(&err), "rate_limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_expired_login_is_not_logged_in_and_any_other_exit_stays_an_exit() {
+        for (name, said, want) in [
+            (
+                "expired",
+                "Login expired · Please run /login",
+                "not_logged_in",
+            ),
+            ("other", "API Error: 500", "exit_nonzero"),
+        ] {
+            let line = format!(
+                "{{\"type\":\"result\",\"is_error\":true,\"result\":\"{}\"}}\n",
+                said
+            );
+            let cli = fake_cli(name, &line, 1);
+            let err = run_blocking_streaming(&cli, "p", "", Duration::from_secs(20), false)
+                .expect_err("an error result is a failure");
+            assert_eq!(error_category(&err), want, "{said}");
+        }
     }
 
     #[test]

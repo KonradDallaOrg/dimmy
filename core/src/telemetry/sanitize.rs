@@ -97,6 +97,9 @@ pub fn error_category(message: &str, status: Option<u16>) -> &'static str {
         "model_load"
     } else if lower.contains("permission") || lower.contains("access") {
         "permission"
+    } else if lower.contains("no api key") {
+        // `NoApiKey` also stands for a subscription CLI that is signed out.
+        "auth"
     } else {
         "unknown"
     }
@@ -437,6 +440,9 @@ mod tests {
             "permission"
         );
         assert_eq!(error_category("something weird happened", None), "unknown");
+        // RUST-1H: a signed-out `claude` was "recap/unknown/anthropic".
+        let signed_out = crate::error::LlmError::NoApiKey("claude-code".into());
+        assert_eq!(error_category(&signed_out.to_string(), None), "auth");
     }
 
     #[test]

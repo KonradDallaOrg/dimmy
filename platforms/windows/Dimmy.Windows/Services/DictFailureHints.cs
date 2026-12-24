@@ -13,7 +13,7 @@ public static class DictFailureHints
     public static string For(string category) => category switch
     {
         "auth" => "Check your API key in Settings, Providers and keys.",
-        "rate_limit" => "Provider rate limit hit. Wait a moment and retry.",
+        "rate_limit" => "Provider limit reached. Wait a moment and retry. A subscription limit can take hours to reset.",
         // Groq returns 413 for an oversized request AND for a spent
         // per-minute token allowance, and we deliberately do not read the
         // response body to tell them apart (it echoes the prompt back).
