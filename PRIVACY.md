@@ -1,6 +1,6 @@
 # Dimmy Privacy Policy
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 This policy covers the Dimmy apps (Windows, macOS, Linux), the licence and
 payment service at `license.dimmy.app`, and the forms on `dimmy.app`. It says
@@ -76,7 +76,7 @@ inside the app.
 |---|---|---|
 | The cloud speech / AI providers you pick (Groq, OpenAI, Anthropic, Google Gemini, Deepgram, OpenRouter, Together, Fireworks, Kimi Code, …) | Only if you choose a cloud provider | Audio for transcription, text for cleanup, command mode and recaps, with your own key. |
 | Claude Code, Codex, Gemini CLI or Kimi Code CLI on your computer | Only if you choose a subscription backend | The prompt is passed to the CLI, which sends it to its vendor under your account. Dimmy never reads the CLI's credential files. |
-| Notion, Confluence, Telegram | Only if you connect them | Recaps or messages you send, or that you set to be sent automatically. |
+| Notion, Confluence, Telegram | Only if you connect them | Recaps or messages you send, or that you set to be sent automatically. When Dimmy transcribes an audio from your Telegram Saved Messages, it replies there with the title and the summary of the recap. |
 | Hugging Face (`huggingface.co`), GitHub (`github.com`) | When you download a model or an engine | A normal download request. |
 | GitHub (`github.com`, `api.github.com`) | Update checks | A request for the latest release. |
 | `license.dimmy.app` (our licence service) | Trial, activation, licence refresh, "I'd buy this" | See "The licence service" below. |
