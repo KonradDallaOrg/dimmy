@@ -6,6 +6,42 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.17] - 2026-12-24
+
+### Changed
+
+- The pill stays dimmed, and its clock does not run, until the microphone
+  delivers its first samples (event `dictation_mic_live`). Opening the device
+  takes 0.65 to 3.9 s; the pill said "recording" at once and the first words
+  were lost.
+- After a change of plan the message says that Stripe settled the difference
+  the same day. It said "on the next invoice".
+
+### Fixed
+
+- A meeting that began with no microphone followed the system track for ever:
+  a microphone opened later was silent in `audio.wav`, and the system buffer
+  was never freed from RAM.
+- The launch microphone check ran on the UI thread on Windows and froze the
+  window for 1 to 6 s.
+- A spent Claude plan was "exit code 1" in recaps and "connector not
+  authorised" in Calendar, because the CLI prints the reason on stdout and
+  the calendar ignored the exit code. It is a usage limit everywhere.
+- A free day in Calendar was a failure: the prompt asked for `ok:false` when
+  nothing was found.
+- A recap sent twice to Confluence blamed the space. The same 400 is a
+  duplicate title.
+- One silent chunk made Deepgram and Gemini fail a whole cloud file
+  transcription.
+- Calendar answers and Notion refusals could carry event times and page
+  titles to Sentry. Integrations send a fixed word only.
+
+### Telemetry
+
+- `dictation.capture_ratio` has `mic_open_bucket`; `meeting.capture_ratio` has
+  `mic_pct`, `system_pct` and `mic_open_bucket`. Both ratios count from the
+  first samples.
+
 ## [0.7.16] - 2026-12-23
 
 ### Added

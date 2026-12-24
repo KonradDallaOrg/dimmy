@@ -610,7 +610,7 @@ extension DimmyCore {
             case .localModelMissing: return "Local LLM model not downloaded — open Settings → LLM and download a Gemma variant"
             case .modelNotSupported: return "Recap model not supported by the recap endpoint — pick a different model in Settings → Recap"
             case .unauthorized: return "Recap API key is missing or unauthorized — open Settings → Recap"
-            case .rateLimited: return "Recap rate limited (429) — try again in a minute"
+            case .rateLimited: return "Recap rate limit reached (429). Try again in a minute. If you use a subscription, its 5-hour or weekly limit has to reset first."
             case .networkError: return "Network error reaching the recap endpoint — check connection"
             case .payloadTooLarge: return "The recap is too large for this model (413) — pick a larger-context model"
             case .truncated: return "The recap was cut off at the model token limit even after a retry. Pick a larger-context model."

@@ -97,6 +97,9 @@ pub fn error_category(message: &str, status: Option<u16>) -> &'static str {
         "model_load"
     } else if lower.contains("permission") || lower.contains("access") {
         "permission"
+    } else if lower.contains("no api key") {
+        // `NoApiKey` also stands for a subscription CLI that is signed out.
+        "auth"
     } else {
         "unknown"
     }
@@ -220,9 +223,22 @@ pub fn bucket_audio_secs(secs: f64) -> &'static str {
     }
 }
 
+/// How long the microphone took to deliver its first samples after the
+/// dictation was asked for. What is said in that time is not recorded.
+pub fn bucket_mic_open_ms(ms: Option<u64>) -> &'static str {
+    match ms {
+        None => "unknown",
+        Some(m) if m < 250 => "lt_250",
+        Some(m) if m < 500 => "250_500",
+        Some(m) if m < 1_000 => "500_1000",
+        Some(m) if m < 2_000 => "1000_2000",
+        Some(_) => "ge_2000",
+    }
+}
+
 /// Wall-clock processing time buckets (STT or LLM call).
-/// Capture-ratio buckets: captured audio seconds / elapsed recording
-/// seconds. `ge_95` is healthy (Mic-mode dictation should land here);
+/// Capture-ratio buckets: captured audio seconds / seconds the microphone
+/// was open. `ge_95` is healthy (Mic-mode dictation should land here);
 /// anything below `85_95` means the capture path silently dropped audio.
 pub fn bucket_capture_ratio(ratio: f64) -> &'static str {
     match ratio {
@@ -437,6 +453,9 @@ mod tests {
             "permission"
         );
         assert_eq!(error_category("something weird happened", None), "unknown");
+        // RUST-1H: a signed-out `claude` was "recap/unknown/anthropic".
+        let signed_out = crate::error::LlmError::NoApiKey("claude-code".into());
+        assert_eq!(error_category(&signed_out.to_string(), None), "auth");
     }
 
     #[test]
@@ -607,6 +626,16 @@ mod tests {
         assert_eq!(bucket_processing_ms(2000), "2000_10000");
         assert_eq!(bucket_processing_ms(10_000), "10000_60000");
         assert_eq!(bucket_processing_ms(60_000), "ge_60000");
+    }
+
+    #[test]
+    fn bucket_mic_open_boundaries() {
+        assert_eq!(bucket_mic_open_ms(None), "unknown");
+        assert_eq!(bucket_mic_open_ms(Some(0)), "lt_250");
+        assert_eq!(bucket_mic_open_ms(Some(250)), "250_500");
+        assert_eq!(bucket_mic_open_ms(Some(999)), "500_1000");
+        assert_eq!(bucket_mic_open_ms(Some(1_000)), "1000_2000");
+        assert_eq!(bucket_mic_open_ms(Some(2_000)), "ge_2000");
     }
 
     #[test]

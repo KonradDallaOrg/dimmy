@@ -884,7 +884,7 @@ fn detect_environment() -> &'static str {
 /// separate `log()` call site — this redaction only fires for the
 /// network-bound Sentry payload.
 #[cfg(feature = "telemetry-sentry")]
-fn redact_prose(s: &str) -> String {
+pub(crate) fn redact_prose(s: &str) -> String {
     crate::telemetry::sanitize::scrub_user_paths(&keep_or_redact(s))
 }
 

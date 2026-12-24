@@ -67,7 +67,7 @@ pub fn init() {
 /// level. Drops silently if disabled, no API key, or no tokio runtime.
 pub fn track(event: Event) {
     if let Some((subsystem, kind, engine)) = report::failure_of(&event) {
-        report(subsystem, &kind, engine, "");
+        report(subsystem, &kind, engine, &report::failure_detail(&event));
     }
     client::track(event);
 }

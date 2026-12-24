@@ -54,6 +54,33 @@ pub enum LlmError {
     Truncated,
 }
 
+/// A failed integration call, split by who may read it: `kind` is a fixed
+/// word for telemetry, `message` is for the user and this machine's log.
+/// What a calendar or a wiki answers can quote the user's own data, so only
+/// `kind` may reach `telemetry::report` (RUST-1J carried event times).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationError {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl IntegrationError {
+    pub fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        assert!(!kind.is_empty(), "an integration error needs a kind");
+        assert!(!message.is_empty(), "an integration error needs a message");
+        Self { kind, message }
+    }
+}
+
+impl std::fmt::Display for IntegrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for IntegrationError {}
+
 // ── Display implementations ────────────────────────────────────────
 
 impl std::fmt::Display for DimmyError {

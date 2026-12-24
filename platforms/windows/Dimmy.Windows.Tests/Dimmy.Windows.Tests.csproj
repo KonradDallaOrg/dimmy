@@ -18,6 +18,7 @@
   <!-- Source files linked directly (no WinUI project reference) -->
   <ItemGroup>
     <Compile Include="..\Dimmy.Windows\Services\CallOriginVerdict.cs" Link="Services\CallOriginVerdict.cs" />
+    <Compile Include="..\Dimmy.Windows\Services\AudioHealthCheck.cs" Link="Services\AudioHealthCheck.cs" />
     <Compile Include="..\Dimmy.Windows\Services\HotkeyRecorderEvents.cs" Link="Services\HotkeyRecorderEvents.cs" />
     <Compile Include="..\Dimmy.Windows\Services\HotkeyEvents.cs" Link="Services\HotkeyEvents.cs" />
     <Compile Include="..\Dimmy.Windows\Services\HotkeyEdgePolicy.cs" Link="Services\HotkeyEdgePolicy.cs" />

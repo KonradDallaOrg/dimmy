@@ -94,7 +94,7 @@ Other variants (all emitted; values are categorical, bucketed or boolean, never 
 |---|---|
 | `config.autostart_changed` | enabled |
 | `config.recap_model_changed` | recap_model_bucket |
-| `dictation.capture_ratio` | ratio_bucket (`lt_50` \| `50_85` \| `85_95` \| `ge_95`), source (`mic` \| `mix`) |
+| `dictation.capture_ratio` | ratio_bucket (`lt_50` \| `50_85` \| `85_95` \| `ge_95`), source (`mic` \| `mix`), mic_open_bucket (`lt_250` \| `250_500` \| `500_1000` \| `1000_2000` \| `ge_2000` \| `unknown`) |
 | `model.download_completed` | kind, success |
 | `consent.logged` | kind |
 | `license.activated` / `license.refreshed` | tier |
@@ -104,7 +104,7 @@ Other variants (all emitted; values are categorical, bucketed or boolean, never 
 | `license.interest_registered` | tier (`monthly` \| `annual` \| `lifetime`) |
 | `meeting.started` / `meeting.paused` / `meeting.resumed` / `meeting.stop_timeout` | – |
 | `meeting.stopped` | duration_bucket, words_bucket, had_recap |
-| `meeting.capture_ratio` | ratio_bucket |
+| `meeting.capture_ratio` | ratio_bucket, mic_pct and system_pct (what each source delivered of the active time, in steps of 10 %, without the silence Dimmy adds), mic_open_bucket (`never` or the `bucket_mic_open_ms` values). Below `ge_95` the Sentry report carries the last three as `detail`: `mic_0/system_40/mic_open_never` |
 | `meeting.transcription_behind` | engine, elapsed_bucket |
 | `meeting.transcription_unavailable` | engine, reason |
 | `audio.loopback_rate_mismatch` | claimed, measured |
@@ -208,7 +208,8 @@ below runs before `apply_consent` turns the pipeline on.
   (= kind), `provider` (= engine). `detail` goes in the `detail` extra through
   the prose + secret + account-name filters. Level `warning` for
   environmental kinds (`network`, `timeout`, `auth`, `rate_limit`,
-  `too_large`, `not_logged_in`, `not_installed`, `offline`, `cancelled`),
+  `too_large`, `not_logged_in`, `not_installed`, `offline`, `cancelled`,
+  `connector_not_authorised`, `duplicate_title`, `not_configured`),
   `error` otherwise. At most 3 events per fingerprint per process.
   - Call sites: dictation STT, dictation LLM, recap, command mode, meeting
     (start, chunk STT on the transcription thread, finalize, STT-thread spawn,
@@ -223,7 +224,18 @@ below runs before `apply_consent` turns the pipeline on.
     `the_capture_loop_never_calls_the_host_or_telemetry` forbids
     `telemetry::report(` inside the loop.
   - A subscription CLI exit code arrives as `LlmError::Api { status: <100 }`;
-    it is reported as kind `cli_exit`, not as "HTTP 1".
+    it is reported as kind `cli_exit`, not as "HTTP 1". A `claude` whose plan
+    allowance is spent also exits 1; `claude_code::failure` reads its text and
+    it is `rate_limit` everywhere (recap, dictation, calendar).
+  - **Calendar, Confluence and Notion send the kind only, never a `detail`.** Their
+    answers can quote the user's calendar or page titles (RUST-1J carried
+    event times). `error::IntegrationError` keeps the two apart: `kind` for
+    telemetry, `message` for the user and the local log. Calendar kinds:
+    `not_installed`, `not_logged_in`, `rate_limit`, `exit_nonzero`, `timeout`,
+    `spawn`, `no_json`, `bad_json`, `connector_not_authorised`,
+    `connector_failed`. Confluence kinds: `duplicate_title`, `auth`,
+    `not_found`, `client_error`, `server_error`, `network`, `timeout`,
+    `decode`, `not_configured`.
 - **Failure events mirrored from `track()`** (`report::failure_of`): a PostHog
   event that already says something failed also goes to Sentry —
   `model.download_completed{success:false}`, `license.activation_failed`,

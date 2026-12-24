@@ -136,6 +136,9 @@ pub enum Event {
         ratio_bucket: &'static str,
         /// `mic` | `mix` — the capture source in effect for the recording.
         source: &'static str,
+        /// `lt_250` | `250_500` | `500_1000` | `1000_2000` | `ge_2000` |
+        /// `unknown`: ms from the request to the first samples.
+        mic_open_bucket: &'static str,
     },
 
     // ── LLM post-processing ──────────────────────────────────
@@ -291,8 +294,8 @@ pub enum Event {
     /// any non-zero rate here means the audio subsystem is wedging.
     MeetingStopTimeout,
     /// Fired at meeting stop with the ratio of recorded audio seconds
-    /// (samples on disk / rate) to real active recording seconds (elapsed
-    /// minus paused windows). `ge_95` is healthy; a low bucket means the
+    /// (samples on disk / rate) to real active recording seconds (from the
+    /// first samples, minus paused windows). `ge_95` is healthy; a low bucket means the
     /// capture ran at the wrong rate and `audio.wav` is time-distorted —
     /// the "voce accelerata 3×" class where a Bluetooth headset flips
     /// A2DP(44.1k)↔HFP(16k) mid-meeting (ratio ~0.33). The rate-based
@@ -302,6 +305,12 @@ pub enum Event {
     MeetingCaptureRatio {
         /// `lt_50` | `50_85` | `85_95` | `ge_95`
         ratio_bucket: &'static str,
+        /// What each source delivered of that time, in steps of 10 %,
+        /// without the silence Dimmy adds to keep the tracks level.
+        mic_pct: u32,
+        system_pct: u32,
+        /// `never`, or a `bucket_mic_open_ms` value.
+        mic_open_bucket: &'static str,
     },
     /// Fired ONCE per meeting, the first time transcription falls far
     /// enough behind that windows are being dropped. This is not a fault:
@@ -827,25 +836,33 @@ mod tests {
         let e = Event::DictationCaptureRatio {
             ratio_bucket: "ge_95",
             source: "mic",
+            mic_open_bucket: "500_1000",
         };
         assert_eq!(e.name(), "dictation.capture_ratio");
         let p = e.properties();
         assert_eq!(p["ratio_bucket"], "ge_95");
         assert_eq!(p["source"], "mic");
-        // Only the two categorical fields — no counts, paths, or content.
-        assert_eq!(p.as_object().map(|o| o.len()), Some(2));
+        assert_eq!(p["mic_open_bucket"], "500_1000");
+        // Only the three categorical fields — no counts, paths, or content.
+        assert_eq!(p.as_object().map(|o| o.len()), Some(3));
     }
 
     #[test]
     fn meeting_capture_ratio_name_props_and_no_content() {
         let e = Event::MeetingCaptureRatio {
             ratio_bucket: "lt_50",
+            mic_pct: 0,
+            system_pct: 40,
+            mic_open_bucket: "never",
         };
         assert_eq!(e.name(), "meeting.capture_ratio");
         let p = e.properties();
         assert_eq!(p["ratio_bucket"], "lt_50");
-        // Only the single categorical bucket — no duration, samples, or content.
-        assert_eq!(p.as_object().map(|o| o.len()), Some(1));
+        assert_eq!(p["mic_pct"], 0);
+        assert_eq!(p["system_pct"], 40);
+        assert_eq!(p["mic_open_bucket"], "never");
+        // Only coarse numbers and categories — no duration, samples, or content.
+        assert_eq!(p.as_object().map(|o| o.len()), Some(4));
     }
 
     #[test]

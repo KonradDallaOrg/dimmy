@@ -1418,7 +1418,7 @@ private func handleEvent(event: String, payload: [String: Any], appState: AppSta
                 case "auth":
                     hint = "Check your API key in Settings, Providers and keys."
                 case "rate_limit":
-                    hint = "Provider rate limit hit. Wait a moment and retry."
+                    hint = "Provider limit reached. Wait a moment and retry. A subscription limit can take hours to reset."
                 case "network", "timeout":
                     hint = "Check your internet connection."
                 case "model_load":
@@ -1466,6 +1466,12 @@ private func handleEvent(event: String, payload: [String: Any], appState: AppSta
 
     case "recording_cancelled":
         appState.recordingState = .idle
+
+    case "dictation_phase":
+        appState.micLive = (payload["phase"] as? String) != "recording"
+
+    case "dictation_mic_live":
+        appState.micLive = true
 
     case "dictation.long_warning":
         // Core hit the 5 min soft threshold on a single dictation. A pill

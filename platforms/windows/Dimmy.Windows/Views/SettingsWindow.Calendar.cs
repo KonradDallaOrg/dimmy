@@ -114,6 +114,7 @@ public sealed partial class SettingsWindow
                 "disabled" => ("Off", false),
                 "cli_missing" => ("Needs the Claude Code CLI, which is not installed.", false),
                 "not_logged_in" => ("Sign in to your Claude subscription first, under Output.", false),
+                "rate_limit" => ("Your Claude plan's usage limit is reached. The calendar works again when it resets.", false),
                 "connector_not_authorised" =>
                     ("Almost there: the calendar connector still has to be authorised.", true),
                 _ => ("Could not check right now.", true),

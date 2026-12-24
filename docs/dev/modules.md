@@ -382,6 +382,9 @@ Full reference: [`audio-pipeline.md`](audio-pipeline.md). Headline:
 
 ## `transcriber_health.rs` — is a meeting's transcriber producing text
 
+- `dictation_mic_live` (`{id}`): once per dictation, after its `recording`
+  phase, when the microphone delivers its first samples (0.6 to 4 s later on
+  Windows). Hosts dim the pill until then.
 - `Health { Live, Unavailable(Reason) }`, owned by `stt_thread_loop`
   (never the capture worker). An engine that cannot start (Nemotron
   refused for memory) or two failed windows in a row → one

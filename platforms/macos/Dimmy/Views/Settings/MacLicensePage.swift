@@ -465,7 +465,7 @@ struct MacLicensePage: View {
         }
 
         // monthly⇄annual on an Active sub is a Stripe subscription update
-        // (proration, no second charge for the period), NOT a new checkout.
+        // (it charges the difference at once), NOT a new checkout.
         // Sending users through Checkout for a tier-switch was billing them
         // again while leaving the old sub running, see PR description.
         let currentTier = status.tier?.lowercased()
@@ -475,7 +475,7 @@ struct MacLicensePage: View {
 
         if isPlanChange {
             // Confirm dialog so the user knows the click mutates an
-            // existing sub (proration on next invoice, no second card
+            // existing sub (the difference is charged today, no second card
             // prompt) rather than opening a fresh Checkout. Without
             // it the click 'flagga istantaneamente' the new tier and
             // the silent UX feels off, same dialog also on Win.
@@ -516,7 +516,7 @@ struct MacLicensePage: View {
             await MainActor.run {
                 refreshStatus()
                 buyIsError = false
-                buyStatus = "Plan switched to \(tier). Stripe will prorate the difference on the next invoice."
+                buyStatus = "Plan switched to \(tier). Stripe settled the difference today. A credit left over lowers your next invoices."
             }
             return
         }
