@@ -680,10 +680,12 @@ fn capture_ratio(c: &Captured, rate: u32, active_secs: f64) -> Option<CaptureRat
     assert!(rate > 0, "capture_ratio: rate must be positive");
     // The time the devices need to open is not lost audio, but only when the
     // mic did open: without one, a late system track must not read as whole.
+    // Past 5 s it is a failure to open, and that is lost audio.
     let opening_ms = c
         .mic_open_ms
         .map(|mic| mic.min(c.system_open_ms.unwrap_or(mic)))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(5_000);
     let counted_secs = active_secs - opening_ms as f64 / 1000.0;
     if counted_secs <= 5.0 {
         return None;
@@ -4178,6 +4180,20 @@ mod capture_ratio_report {
         let r = capture_ratio(&c, RATE, 60.0).unwrap();
         assert!((r.ratio - 0.5).abs() < 1e-6, "{r:?}");
         assert_eq!((r.mic_pct, r.system_pct, r.mic_open), (0, 50, "never"));
+    }
+
+    /// A mic that fails to open keeps the loopback waiting too.
+    #[test]
+    fn devices_that_opened_after_40_s_are_not_a_whole_meeting() {
+        let c = Captured {
+            written: secs(20.0) as usize,
+            mic: secs(20.0),
+            system: secs(20.0),
+            mic_open_ms: Some(40_000),
+            system_open_ms: Some(40_000),
+        };
+        let r = capture_ratio(&c, RATE, 60.0).unwrap();
+        assert!(r.ratio < 0.4, "{r:?}");
     }
 
     #[test]
