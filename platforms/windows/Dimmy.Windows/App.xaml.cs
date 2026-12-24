@@ -1225,6 +1225,8 @@ public partial class App : Application
         Log($"received {verb}", "Command");
         _dispatcherQueue?.TryEnqueue(() =>
         {
+            // "received" without this line: the UI thread is blocked.
+            Log($"running {verb}", "Command");
             try
             {
                 if (command == "toggle-pill") { TogglePill(); return; }
