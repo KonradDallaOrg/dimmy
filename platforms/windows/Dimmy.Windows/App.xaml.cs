@@ -846,7 +846,6 @@ public partial class App : Application
 
     private void StartNormalMode()
     {
-        // Check audio device health before starting
         CheckAudioHealth();
 
         ShowPillAndHotkey();
@@ -2825,43 +2824,10 @@ public partial class App : Application
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOACTIVATE = 0x0010;
 
-    private void CheckAudioHealth()
-    {
-        try
-        {
-            var json = DimmyNative.ReadBuffer(DimmyNative.dimmy_check_audio_health, 4096);
-            if (json == null) return;
-
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            var r = doc.RootElement;
-
-            bool hasDevices = r.TryGetProperty("has_devices", out var hd) && hd.GetBoolean();
-            bool canOpen = r.TryGetProperty("can_open_stream", out var co) && co.GetBoolean();
-            bool selectedAvailable = r.TryGetProperty("selected_available", out var sa) && sa.GetBoolean();
-            string? error = r.TryGetProperty("error", out var err) && err.ValueKind != System.Text.Json.JsonValueKind.Null
-                ? err.GetString() : null;
-
-            if (!hasDevices)
-            {
-                _appViewModel.SetError("No microphone found");
-            }
-            else if (!canOpen)
-            {
-                var msg = error ?? "Microphone unavailable";
-                _appViewModel.SetError(msg);
-                System.Diagnostics.Debug.WriteLine($"[AudioHealth] WARNING: {msg}");
-            }
-            else if (!selectedAvailable)
-            {
-                // Selected device gone — will fall back to default, just log
-                System.Diagnostics.Debug.WriteLine("[AudioHealth] Selected device not found, will use default");
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[AudioHealth] Check failed: {ex.Message}");
-        }
-    }
+    private void CheckAudioHealth() =>
+        _ = Services.AudioHealthCheck.RunAsync(
+            () => DimmyNative.ReadBuffer(DimmyNative.dimmy_check_audio_health, 4096),
+            problem => RunOnUI(() => _appViewModel.SetError(problem)));
 
     public async void QuitApp() => await QuitSafelyAsync();
 
