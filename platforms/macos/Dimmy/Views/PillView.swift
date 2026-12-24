@@ -716,6 +716,12 @@ struct PillView: View {
         )
         .overlay(recordingBorderOverlay)
         .shadow(color: recordingGlowColor(offset: 0.0), radius: 10)
+        // The pill lights up when the microphone does: from then on every
+        // word is recorded, and the clock counts from there.
+        .opacity(appState.micLive ? 1 : 0.45)
+        .onChange(of: appState.micLive) { _, live in
+            if live { recordingStart = Date() }
+        }
         .animation(.easeInOut(duration: 0.18), value: isHovering)
         .onHover(perform: pillHover)
         .onAppear {

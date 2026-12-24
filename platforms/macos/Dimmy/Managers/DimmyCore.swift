@@ -1467,6 +1467,12 @@ private func handleEvent(event: String, payload: [String: Any], appState: AppSta
     case "recording_cancelled":
         appState.recordingState = .idle
 
+    case "dictation_phase":
+        appState.micLive = (payload["phase"] as? String) != "recording"
+
+    case "dictation_mic_live":
+        appState.micLive = true
+
     case "dictation.long_warning":
         // Core hit the 5 min soft threshold on a single dictation. A pill
         // dictation buffers unbounded audio (no draining worker), so nudge

@@ -17,6 +17,64 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// When one dictation was asked for, and when its microphone began to
+/// deliver. Opening a device takes 0.6 to 4 s on a Windows PC (measured
+/// 2026-12-24, all of it inside the OS call), and what is said meanwhile is
+/// not recorded: the host shows the difference, and the capture ratio must
+/// not count that time as lost audio.
+#[derive(Debug)]
+pub struct DictationClock {
+    id: u64,
+    asked: Instant,
+    live: Option<Instant>,
+    announced: bool,
+}
+
+impl DictationClock {
+    pub fn new(id: u64, asked: Instant) -> Self {
+        assert!(id > 0, "capture ids start at 1");
+        Self {
+            id,
+            asked,
+            live: None,
+            announced: false,
+        }
+    }
+
+    /// First audio of a stream. Some(id) when the host must hear about it
+    /// now: once per dictation, and never before `announce`.
+    pub fn mic_live(&mut self, at: Instant) -> Option<u64> {
+        // A callback of the previous dictation's stream, delivered late, or
+        // a stream rebuilt in the middle of this one.
+        if at < self.asked || self.live.is_some() {
+            return None;
+        }
+        self.live = Some(at);
+        self.announced.then_some(self.id)
+    }
+
+    /// The host has been told that the recording started. Some(id) when the
+    /// microphone was faster than that and its event is still owed.
+    pub fn announce(&mut self) -> Option<u64> {
+        assert!(!self.announced, "a dictation is announced once");
+        self.announced = true;
+        self.live.map(|_| self.id)
+    }
+
+    /// Seconds the microphone was delivering; since the request if it never
+    /// said so.
+    pub fn recorded_secs(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.live.unwrap_or(self.asked))
+            .as_secs_f64()
+    }
+
+    pub fn open_ms(&self) -> Option<u64> {
+        self.live
+            .map(|l| l.saturating_duration_since(self.asked).as_millis() as u64)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -205,6 +263,54 @@ pub fn meeting_holds() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + std::time::Duration::from_millis(ms)
+    }
+
+    // The 2026-12-23 dictation that raised RUST-2D: 4.6 s captured of 6.2 s
+    // because the microphone needed 1.6 s to open. Nothing was dropped.
+    #[test]
+    fn a_slow_microphone_is_not_lost_audio() {
+        let t0 = Instant::now();
+        let mut c = DictationClock::new(1, t0);
+        assert_eq!(c.announce(), None);
+        assert_eq!(c.mic_live(at(t0, 1_600)), Some(1));
+        assert_eq!(c.open_ms(), Some(1_600));
+        let ratio = 4.6 / c.recorded_secs(at(t0, 6_200));
+        assert!((ratio - 1.0).abs() < 0.01, "ratio {ratio}");
+    }
+
+    #[test]
+    fn audio_lost_after_the_microphone_opened_still_shows() {
+        let t0 = Instant::now();
+        let mut c = DictationClock::new(1, t0);
+        c.mic_live(at(t0, 1_000));
+        assert!(4.0 / c.recorded_secs(at(t0, 11_000)) < 0.5);
+        // A stream that never reported: count from the request, as before.
+        let never = DictationClock::new(2, t0);
+        assert_eq!(never.open_ms(), None);
+        assert!((never.recorded_secs(at(t0, 5_000)) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_host_hears_once_and_never_before_the_start() {
+        let t0 = Instant::now();
+        let mut c = DictationClock::new(7, t0);
+        assert_eq!(c.mic_live(at(t0, 20)), None, "start not announced yet");
+        assert_eq!(c.announce(), Some(7), "owed from before");
+        assert_eq!(c.mic_live(at(t0, 900)), None, "a rebuilt stream");
+        assert_eq!(c.open_ms(), Some(20));
+    }
+
+    #[test]
+    fn a_late_callback_of_the_last_dictation_is_ignored() {
+        let t0 = Instant::now();
+        let mut c = DictationClock::new(2, at(t0, 500));
+        c.announce();
+        assert_eq!(c.mic_live(t0), None);
+        assert_eq!(c.mic_live(at(t0, 1_200)), Some(2));
+    }
     use Owner::*;
 
     #[test]

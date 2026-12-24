@@ -94,7 +94,7 @@ Other variants (all emitted; values are categorical, bucketed or boolean, never 
 |---|---|
 | `config.autostart_changed` | enabled |
 | `config.recap_model_changed` | recap_model_bucket |
-| `dictation.capture_ratio` | ratio_bucket (`lt_50` \| `50_85` \| `85_95` \| `ge_95`), source (`mic` \| `mix`) |
+| `dictation.capture_ratio` | ratio_bucket (`lt_50` \| `50_85` \| `85_95` \| `ge_95`), source (`mic` \| `mix`), mic_open_bucket (`lt_250` \| `250_500` \| `500_1000` \| `1000_2000` \| `ge_2000` \| `unknown`) |
 | `model.download_completed` | kind, success |
 | `consent.logged` | kind |
 | `license.activated` / `license.refreshed` | tier |

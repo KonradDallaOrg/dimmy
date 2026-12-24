@@ -170,7 +170,20 @@ public sealed partial class PillWindow : Window
         if (e.PropertyName == nameof(AppViewModel.MeetingActive)
             || e.PropertyName == nameof(AppViewModel.MeetingPaused))
             DispatcherQueue.TryEnqueue(OnMeetingStateChanged);
+        if (e.PropertyName == nameof(AppViewModel.MicLive))
+            DispatcherQueue.TryEnqueue(OnMicLiveChanged);
     }
+
+    // The pill lights up when the microphone does: from then on every word
+    // is recorded, and the clock counts from there.
+    private void OnMicLiveChanged()
+    {
+        if (_vm.CurrentState != AppState.Recording) return;
+        RootGrid.Opacity = RecordingOpacity;
+        if (_vm.MicLive) _recordingStartTime = DateTime.Now;
+    }
+
+    private double RecordingOpacity => _vm.MicLive ? 1.0 : 0.45;
 
     /// <summary>Tint the pill's style dot. In Command Mode it goes amber
     /// (a distinct, "you're about to act on a selection, not dictate" cue)
@@ -838,7 +851,7 @@ public sealed partial class PillWindow : Window
                 break;
 
             case AppState.Recording:
-                RootGrid.Opacity = 1.0;
+                RootGrid.Opacity = RecordingOpacity;
                 SetPillBodyColor(IsGlass ? BgGlassActive : BgDark);
                 StartAmplitudePolling();
                 _recordingStartTime = DateTime.Now;

@@ -137,7 +137,7 @@ can't come back.
   - **Guardrail**: capture-ratio invariant at stop (`dimmy_stop_recording`,
     elapsed > 3 s, no streaming session, no meeting) — bucketed telemetry
     (`dictation.capture_ratio`) on every such stop, plus a WARN log if
-    captured/elapsed < 0.85. WARN not `assert!` (device/load-dependent, not
+    captured / open time < 0.85. WARN not `assert!` (device/load-dependent, not
     a logic bug).
 
 - **BUG B — preprocessing HURTS cloud STT.**

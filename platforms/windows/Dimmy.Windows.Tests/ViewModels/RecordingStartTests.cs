@@ -37,4 +37,24 @@ public class RecordingStartTests
         vm.HandleEvent("{\"event\":\"recording_started\",\"payload\":{}}");
         Assert.Null(vm.RecordingStartedUtc);
     }
+
+    [Fact]
+    public void ThePillIsNotReadyUntilTheMicrophoneDelivers()
+    {
+        var vm = new AppViewModel();
+        Assert.True(vm.MicLive); // a meeting sends no dictation events
+        vm.HandleEvent("{\"event\":\"dictation_phase\",\"payload\":{\"phase\":\"recording\",\"id\":1}}");
+        Assert.False(vm.MicLive);
+        vm.HandleEvent("{\"event\":\"dictation_mic_live\",\"payload\":{\"id\":1}}");
+        Assert.True(vm.MicLive);
+    }
+
+    [Fact]
+    public void AStopBeforeTheMicrophoneOpensLeavesNoDimPill()
+    {
+        var vm = new AppViewModel();
+        vm.HandleEvent("{\"event\":\"dictation_phase\",\"payload\":{\"phase\":\"recording\",\"id\":1}}");
+        vm.HandleEvent("{\"event\":\"dictation_phase\",\"payload\":{\"phase\":\"finishing\",\"id\":1}}");
+        Assert.True(vm.MicLive);
+    }
 }

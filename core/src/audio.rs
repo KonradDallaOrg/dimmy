@@ -321,6 +321,8 @@ pub enum AudioCommand {
     /// just crossed into digital silence: run the device checks now
     /// instead of at the next heartbeat.
     DevicesChanged,
+    /// The microphone stream delivered its first samples, at this instant.
+    MicLive(std::time::Instant),
 }
 
 /// Cached input-device names, refreshed by every LIVE enumeration
@@ -484,6 +486,13 @@ pub fn spawn_audio_thread(
             // OS device notifications for the recording in progress (None
             // while idle). `wake` is how they, and the mic callback's
             // digital-silence edge, reach this loop.
+            // The callback only sends; telling the host is this thread's work.
+            let mic_live = {
+                let tx = wake_tx.clone();
+                move || {
+                    let _ = tx.send(AudioCommand::MicLive(std::time::Instant::now()));
+                }
+            };
             let wake: crate::device_events::Wake = {
                 let tx = wake_tx;
                 Arc::new(move || {
@@ -818,6 +827,7 @@ pub fn spawn_audio_thread(
                     AudioCommand::DevicesChanged => {
                         unreachable!("DevicesChanged is handled as a heartbeat")
                     }
+                    AudioCommand::MicLive(at) => crate::ffi::dictation_mic_live(at),
                     AudioCommand::Start {
                         device_name,
                         source,
@@ -948,6 +958,7 @@ pub fn spawn_audio_thread(
                                     sim_tx.clone(),
                                     mix,
                                 );
+                                mic_live();
                                 continue;
                             }
                         }
@@ -1066,6 +1077,8 @@ pub fn spawn_audio_thread(
                             std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
                         let sc1 = sample_count.clone();
                         let wake1 = wake.clone();
+                        let live1 = mic_live.clone();
+                        let live2 = mic_live.clone();
                         let wake2 = wake.clone();
                         let track_silence = !primary_is_loopback;
                         note_mic_stream_opened(&wake);
@@ -1090,6 +1103,9 @@ pub fn spawn_audio_thread(
                                                 "[Audio] First F32 callback: {} samples",
                                                 data.len()
                                             ));
+                                            if track_silence {
+                                                live1();
+                                            }
                                         }
                                         let gain = f32::from_bits(
                                             gain_ref.load(std::sync::atomic::Ordering::Relaxed),
@@ -1159,6 +1175,9 @@ pub fn spawn_audio_thread(
                                         }
                                         if prev == 0 {
                                             crate::log(&format!("[Audio] First I16 callback: {} samples", data.len()));
+                                            if track_silence {
+                                                live2();
+                                            }
                                         }
                                         let gain = f32::from_bits(gain_ref2.load(std::sync::atomic::Ordering::Relaxed));
                                         assert!(gain.is_finite(), "audio callback I16: gain must be finite, got {}", gain);

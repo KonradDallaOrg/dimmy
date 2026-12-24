@@ -387,6 +387,7 @@ mod tests {
         let e = Event::DictationCaptureRatio {
             ratio_bucket: "50_85",
             source: "mic",
+            mic_open_bucket: "1000_2000",
         };
         assert_eq!(
             failure_of(&e),

@@ -267,6 +267,11 @@ public partial class AppViewModel : ObservableObject
     /// back to; never written by the host.</summary>
     [ObservableProperty] private string _coreDictationPhase = "idle";
 
+    /// <summary>False from the start of a dictation until its microphone
+    /// delivers sound. Windows takes 0.6 to 4 s to open one, and what is said
+    /// in that time is not recorded, so the pill must not look ready.</summary>
+    [ObservableProperty] private bool _micLive = true;
+
     /// <summary>Whether the host's dictation pipeline (stop, paste,
     /// delivery) is still running. Injected by App so this view-model stays
     /// free of FFI and testable.</summary>
@@ -713,8 +718,12 @@ public partial class AppViewModel : ObservableObject
                 case "dictation_phase":
                     CoreDictationPhase = payload.TryGetProperty("phase", out var dp)
                         ? (dp.GetString() ?? "idle") : "idle";
+                    MicLive = CoreDictationPhase != "recording";
                     if (CoreDictationPhase == "recording") RecordingStartedUtc = DateTime.UtcNow;
                     else if (CoreDictationPhase == "idle") RecordingStartedUtc = null;
+                    break;
+                case "dictation_mic_live":
+                    MicLive = true;
                     break;
                 case "status":
                     var stateStr = payload.GetProperty("state").GetString();
