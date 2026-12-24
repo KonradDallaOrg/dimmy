@@ -648,6 +648,65 @@ fn mic_lag_padding(primary_len: usize, secondary_len: usize, tolerance: usize) -
     pad
 }
 
+/// What a finished meeting captured, for the stop-time guard.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Captured {
+    /// Samples on disk, silence Dimmy added included.
+    written: usize,
+    /// Samples each source delivered, that silence excluded.
+    mic: i64,
+    system: i64,
+    /// Active ms before the first sample of each source; None: never.
+    mic_open_ms: Option<u64>,
+    system_open_ms: Option<u64>,
+}
+
+#[cfg(test)]
+static LAST_CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
+
+#[derive(Debug, PartialEq)]
+struct CaptureRatio {
+    ratio: f64,
+    /// The time the ratio is of.
+    counted_secs: f64,
+    mic_pct: u32,
+    system_pct: u32,
+    mic_open: &'static str,
+}
+
+/// Audio on disk against active time, and what each source delivered of it.
+/// `None` under 5 s, where jitter alone moves the bucket.
+fn capture_ratio(c: &Captured, rate: u32, active_secs: f64) -> Option<CaptureRatio> {
+    assert!(rate > 0, "capture_ratio: rate must be positive");
+    // The time the devices need to open is not lost audio, but only when the
+    // mic did open: without one, a late system track must not read as whole.
+    let opening_ms = c
+        .mic_open_ms
+        .map(|mic| mic.min(c.system_open_ms.unwrap_or(mic)))
+        .unwrap_or(0);
+    let counted_secs = active_secs - opening_ms as f64 / 1000.0;
+    if counted_secs <= 5.0 {
+        return None;
+    }
+    let of_counted = |samples: f64| samples / rate as f64 / counted_secs;
+    let pct = |samples: i64| ((of_counted(samples as f64) * 10.0).round() * 10.0) as u32;
+    let ratio = of_counted(c.written as f64);
+    assert!(
+        ratio.is_finite(),
+        "capture_ratio: {c:?} over {active_secs}s"
+    );
+    Some(CaptureRatio {
+        ratio,
+        counted_secs,
+        mic_pct: pct(c.mic),
+        system_pct: pct(c.system),
+        mic_open: match c.mic_open_ms {
+            None => "never",
+            ms => crate::telemetry::sanitize::bucket_mic_open_ms(ms),
+        },
+    })
+}
+
 /// Soft-knee limiter: linear below ±KNEE, tanh-compressed above so a loud
 /// mic+system overlap rounds off smoothly instead of hard-clipping to ±1.0
 /// (which produces audible clicks / "distorted" peaks on music). Output is
@@ -2086,6 +2145,12 @@ fn worker_loop(
     // capture-integrity ratio at stop needs a TOTAL, which the rebased
     // cursor above can no longer provide.
     let mut total_written: usize = 0;
+    // What each source delivered, see `Captured`.
+    let mut captured = Captured::default();
+    // Per buffer: silence we put in minus samples we took out, so
+    // `len - added` is what the source has delivered since the start.
+    let mut mic_added: i64 = 0;
+    let mut system_added: i64 = 0;
     let mut last_fsync = Instant::now();
     // Per-speaker accumulators. dedup_last_3_words is stateful per
     // speaker so they get independent contexts. The merged ordered
@@ -2244,18 +2309,26 @@ fn worker_loop(
     //
     // No timeout, no polling magic, no offset bookkeeping — just a
     // single resize() per tick under lock.
-    let align_secondary =
-        |audio_buffer: &Arc<Mutex<Vec<f32>>>, audio_buffer_secondary: &Arc<Mutex<Vec<f32>>>| {
-            if !mix_active {
-                return;
-            }
-            let p_len = audio_buffer.lock().map(|b| b.len()).unwrap_or(0);
-            if let Ok(mut s) = audio_buffer_secondary.lock() {
-                if s.len() < p_len {
+    //
+    // Returns the length found and the zeros added.
+    let align_secondary = |audio_buffer: &Arc<Mutex<Vec<f32>>>,
+                           audio_buffer_secondary: &Arc<Mutex<Vec<f32>>>|
+     -> (usize, usize) {
+        if !mix_active {
+            return (0, 0);
+        }
+        let p_len = audio_buffer.lock().map(|b| b.len()).unwrap_or(0);
+        match audio_buffer_secondary.lock() {
+            Ok(mut s) => {
+                let found = s.len();
+                if found < p_len {
                     s.resize(p_len, 0.0);
                 }
+                (found, s.len() - found)
             }
-        };
+            Err(_) => (0, 0),
+        }
+    };
 
     // Mic-presence latch. The meeting clock is normally driven by the
     // PRIMARY (mic) buffer length — every WAV + STT cursor advances against
@@ -2332,7 +2405,14 @@ fn worker_loop(
         // Enforce the secondary-tracks-primary invariant. Zero-pads
         // the loopback buffer up to the mic buffer's length, so
         // every WAV cursor we maintain sees a time-coherent pair.
-        align_secondary(&audio_buffer, &audio_buffer_secondary);
+        let (system_len, zeros) = align_secondary(&audio_buffer, &audio_buffer_secondary);
+        if captured.system_open_ms.is_none() && system_len as i64 > system_added {
+            let paused_ms =
+                total_paused_ms + pause_started_at.map_or(0, |t| t.elapsed().as_millis());
+            captured.system_open_ms =
+                Some(started.elapsed().as_millis().saturating_sub(paused_ms) as u64);
+        }
+        system_added += zeros as i64;
 
         // Periodic 5 s diagnostic. Cheap (two locks, one log line), and
         // worth its weight when the user files "meeting recorded nothing"
@@ -2390,6 +2470,7 @@ fn worker_loop(
             if let Ok(mut b) = audio_buffer.lock() {
                 if !b.is_empty() {
                     b.splice(0..0, std::iter::repeat_n(0.0, samples_written));
+                    mic_added += samples_written as i64;
                     clock_on_secondary = false;
                 }
             }
@@ -2479,6 +2560,7 @@ fn worker_loop(
                 Err(_) => 0,
             };
             if pad > 0 {
+                mic_added += pad as i64;
                 mic_padded_samples += pad;
                 mic_pad_count += 1;
                 if mic_pad_count == 1 || mic_pad_count.is_multiple_of(100) {
@@ -2523,12 +2605,26 @@ fn worker_loop(
             // buffer is locked once, briefly.
             let win = buf_len_now - samples_written;
             let new_mic: Vec<f32> = match audio_buffer.lock() {
-                Ok(b) => slice_or_zeros(&b, samples_written, buf_len_now),
+                Ok(b) => {
+                    captured.mic = b.len() as i64 - mic_added;
+                    slice_or_zeros(&b, samples_written, buf_len_now)
+                }
                 Err(_) => vec![0.0; win],
             };
+            if captured.mic_open_ms.is_none() && captured.mic > 0 {
+                captured.mic_open_ms = Some(
+                    started
+                        .elapsed()
+                        .as_millis()
+                        .saturating_sub(total_paused_ms) as u64,
+                );
+            }
             let new_system: Vec<f32> = if mix_active {
                 match audio_buffer_secondary.lock() {
-                    Ok(b) => slice_or_zeros(&b, samples_written, buf_len_now),
+                    Ok(b) => {
+                        captured.system = b.len() as i64 - system_added;
+                        slice_or_zeros(&b, samples_written, buf_len_now)
+                    }
                     Err(_) => vec![0.0; win],
                 }
             } else {
@@ -2705,7 +2801,13 @@ fn worker_loop(
                         if let Ok(mut s) = audio_buffer_secondary.lock() {
                             let n = dropped.min(s.len());
                             s.drain(..n);
+                            system_added -= n as i64;
                         }
+                    }
+                    if clock_on_secondary {
+                        system_added -= dropped as i64;
+                    } else {
+                        mic_added -= dropped as i64;
                     }
                     samples_written -= dropped;
                     last_processed -= dropped;
@@ -2855,37 +2957,42 @@ fn worker_loop(
     }
     let chunk_count = chunk_count_shared.load(std::sync::atomic::Ordering::Relaxed);
 
+    captured.written = total_written;
+    #[cfg(test)]
+    {
+        *LAST_CAPTURED.lock().unwrap() = Some(captured);
+    }
+
     // Capture-integrity guard — the meeting sibling of the dictation
     // capture-ratio at StopRec (ffi.rs). Compares audio actually on disk
     // (`samples_written` at the canonical rate) against the REAL ACTIVE
     // recording time (elapsed minus paused windows). A healthy meeting is
-    // ~1.0; a low ratio means capture ran at the wrong rate and audio.wav
-    // is time-distorted — the "voce accelerata 3×" class (a BT headset
-    // flipping A2DP↔HFP mid-meeting → ratio ~0.33). The rate-based rebuild
-    // in audio.rs should keep this at ge_95; a low bucket in the field is
-    // the alarm that a gap slipped through. WARN-not-assert: rate drift is
-    // device-dependent, not a logic bug, and crashing at stop would lose
-    // the whole recording. Gated on >5 s active so startup jitter over a
-    // short meeting can't mis-bucket as unhealthy.
+    // ~1.0. Each track is padded up to the other, so a low ratio means BOTH
+    // sources fell short: devices that did not deliver, or capture at the
+    // wrong rate — the "voce accelerata 3×" class (a BT headset flipping
+    // A2DP↔HFP mid-meeting → ratio ~0.33). The per-source numbers say
+    // which. WARN-not-assert: it is device-dependent, not a logic bug, and
+    // crashing at stop would lose the whole recording.
     {
         let active_secs = (duration_secs - total_paused_ms as f64 / 1000.0).max(0.0);
-        let captured_secs = total_written as f64 / device_sample_rate.max(1) as f64;
-        if active_secs > 5.0 {
-            let ratio = captured_secs / active_secs;
-            if ratio.is_finite() {
-                if ratio < 0.85 {
-                    crate::log(&format!(
-                        "[Meeting] WARN capture ratio {:.0}% — {:.1}s audio of {:.1}s active recording; \
-                         playback may be time-distorted (input rate drift?)",
-                        ratio * 100.0,
-                        captured_secs,
-                        active_secs
-                    ));
-                }
-                crate::telemetry::track(crate::telemetry::Event::MeetingCaptureRatio {
-                    ratio_bucket: crate::telemetry::sanitize::bucket_capture_ratio(ratio),
-                });
+        if let Some(r) = capture_ratio(&captured, device_sample_rate, active_secs) {
+            if r.ratio < 0.85 {
+                crate::log(&format!(
+                    "[Meeting] WARN capture ratio {:.0}% of {:.1}s — mic delivered {}% (open: {}), \
+                     system {}%; devices that did not deliver, or an input rate drift",
+                    r.ratio * 100.0,
+                    r.counted_secs,
+                    r.mic_pct,
+                    r.mic_open,
+                    r.system_pct
+                ));
             }
+            crate::telemetry::track(crate::telemetry::Event::MeetingCaptureRatio {
+                ratio_bucket: crate::telemetry::sanitize::bucket_capture_ratio(r.ratio),
+                mic_pct: r.mic_pct,
+                system_pct: r.system_pct,
+                mic_open_bucket: r.mic_open,
+            });
         }
     }
     finalize_meeting_meta(&dir, &id, duration_secs, chunk_count, transcript_meta);
@@ -4017,6 +4124,74 @@ mod nemotron_track_fallback {
 }
 
 #[cfg(test)]
+mod capture_ratio_report {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+
+    fn secs(s: f64) -> i64 {
+        (s * RATE as f64) as i64
+    }
+
+    #[test]
+    fn a_healthy_meeting_is_whole_on_both_sources() {
+        let c = Captured {
+            written: secs(58.5) as usize,
+            mic: secs(58.5),
+            system: secs(58.0),
+            mic_open_ms: Some(1_500),
+            system_open_ms: Some(1_700),
+        };
+        let r = capture_ratio(&c, RATE, 60.0).unwrap();
+        assert!((r.ratio - 1.0).abs() < 1e-6);
+        assert_eq!(
+            (r.mic_pct, r.system_pct, r.mic_open),
+            (100, 100, "1000_2000")
+        );
+    }
+
+    /// RUST-18: a 20 s meeting whose devices took 1.5 s to open is complete.
+    #[test]
+    fn the_time_the_devices_need_to_open_is_not_lost_audio() {
+        let c = Captured {
+            written: secs(18.5) as usize,
+            mic: secs(18.5),
+            system: 0,
+            mic_open_ms: Some(1_500),
+            system_open_ms: None,
+        };
+        let r = capture_ratio(&c, RATE, 20.0).unwrap();
+        assert!(r.ratio > 0.99, "{r:?}");
+        assert_eq!(r.system_pct, 0);
+    }
+
+    /// RUST-29: no mic, and a tap that came late and paused.
+    #[test]
+    fn a_mic_that_never_opened_is_not_hidden_by_a_late_system_track() {
+        let c = Captured {
+            written: secs(30.0) as usize,
+            mic: 0,
+            system: secs(30.0),
+            mic_open_ms: None,
+            system_open_ms: Some(30_000),
+        };
+        let r = capture_ratio(&c, RATE, 60.0).unwrap();
+        assert!((r.ratio - 0.5).abs() < 1e-6, "{r:?}");
+        assert_eq!((r.mic_pct, r.system_pct, r.mic_open), (0, 50, "never"));
+    }
+
+    #[test]
+    fn a_silent_meeting_and_a_short_one() {
+        let r = capture_ratio(&Captured::default(), RATE, 60.0).unwrap();
+        assert_eq!(
+            (r.ratio, r.mic_pct, r.system_pct, r.mic_open),
+            (0.0, 0, 0, "never")
+        );
+        assert_eq!(capture_ratio(&Captured::default(), RATE, 5.0), None);
+    }
+}
+
+#[cfg(test)]
 mod a_slow_mic_never_throttles_the_recording {
     //! 2026-11-05: the mic of a Bluetooth headset, muted from the keyboard,
     //! delivered about a quarter of real time for most of a 65-minute call.
@@ -4149,6 +4324,16 @@ mod a_slow_mic_never_throttles_the_recording {
         out
     }
 
+    /// (mic, system) seconds the last meeting's sources delivered.
+    fn delivered() -> (f64, f64, Captured) {
+        let c = LAST_CAPTURED
+            .lock()
+            .unwrap()
+            .take()
+            .expect("a meeting ended");
+        (c.mic as f64 / RATE as f64, c.system as f64 / RATE as f64, c)
+    }
+
     /// The `n`th 10 ms block of a steady tone.
     fn tone(n: u64) -> Vec<f32> {
         let block = RATE / 100;
@@ -4178,6 +4363,11 @@ mod a_slow_mic_never_throttles_the_recording {
             "the mic opened at 3 s and its track is silent: {:.3}",
             loud(3.3, 5.3)
         );
+        let (mic, system, c) = delivered();
+        assert!((mic - 3.0).abs() < 0.3, "mic delivered {mic:.2}s");
+        assert!((system - 6.0).abs() < 0.3, "system delivered {system:.2}s");
+        assert!((2_900..3_500).contains(&c.mic_open_ms.unwrap()), "{c:?}");
+        assert!(c.system_open_ms.unwrap() < 500, "{c:?}");
     }
 
     /// Fed faster than real time: the worker only reads the buffers.
@@ -4196,6 +4386,30 @@ mod a_slow_mic_never_throttles_the_recording {
         let _ = std::fs::remove_dir_all(&result.dir);
         assert!(held < fed / 2, "{held} of {fed} samples still in RAM");
         assert!((system.len() as f64 / rate - 40.0).abs() < 0.1);
+        let (_, _, c) = delivered();
+        assert_eq!((c.mic, c.system, c.mic_open_ms), (0, fed as i64, None));
+    }
+
+    /// Both directions of padding, across the reclaim of the buffers.
+    #[test]
+    #[serial]
+    fn silence_dimmy_adds_is_not_counted_as_delivered() {
+        let primary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let secondary: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let session = start_mix(&primary, &secondary, 5.0);
+        let feed = |b: &Arc<Mutex<Vec<f32>>>, secs: usize| {
+            b.lock().unwrap().extend(vec![0.1; RATE * secs]);
+            thread::sleep(Duration::from_millis(700));
+        };
+        feed(&primary, 20); // the system track is padded by 20 s
+        feed(&secondary, 15); // the mic by 15 s
+        feed(&primary, 4);
+        assert!(primary.lock().unwrap().len() < RATE * 39, "reclaimed");
+        let result = session.stop();
+        let _ = std::fs::remove_dir_all(&result.dir);
+        let (mic, system, c) = delivered();
+        assert_eq!((mic, system), (24.0, 15.0), "{c:?}");
+        assert_eq!(c.written, RATE * 39);
     }
 
     /// 2026-11-09: a meeting whose transcriber never produced text left a
@@ -4283,6 +4497,9 @@ mod a_slow_mic_never_throttles_the_recording {
             (mic - system).abs() < 0.1,
             "tracks out of lockstep: mic {mic:.2}s, system {system:.2}s"
         );
+        let (mic, system, _) = delivered();
+        assert!((mic - secs * 0.25).abs() < 0.2, "mic delivered {mic:.2}s");
+        assert!((system - secs).abs() < 0.2, "system delivered {system:.2}s");
     }
 
     #[test]

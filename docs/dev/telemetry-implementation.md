@@ -104,7 +104,7 @@ Other variants (all emitted; values are categorical, bucketed or boolean, never 
 | `license.interest_registered` | tier (`monthly` \| `annual` \| `lifetime`) |
 | `meeting.started` / `meeting.paused` / `meeting.resumed` / `meeting.stop_timeout` | – |
 | `meeting.stopped` | duration_bucket, words_bucket, had_recap |
-| `meeting.capture_ratio` | ratio_bucket |
+| `meeting.capture_ratio` | ratio_bucket, mic_pct and system_pct (what each source delivered of the active time, in steps of 10 %, without the silence Dimmy adds), mic_open_bucket (`never` or the `bucket_mic_open_ms` values). Below `ge_95` the Sentry report carries the last three as `detail`: `mic_0/system_40/mic_open_never` |
 | `meeting.transcription_behind` | engine, elapsed_bucket |
 | `meeting.transcription_unavailable` | engine, reason |
 | `audio.loopback_rate_mismatch` | claimed, measured |

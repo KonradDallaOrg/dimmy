@@ -163,7 +163,7 @@ counts, durations or true/false. Free text is never sent.
 **Meetings and files**
 - `meeting.started`, `meeting.stopped` (length bucket, word-count bucket, whether a recap ran), `meeting.paused`, `meeting.resumed`.
 - `meeting.stop_timeout`: stopping a meeting took too long.
-- `meeting.capture_ratio`: recorded audio against real time (bucket).
+- `meeting.capture_ratio`: recorded audio against real time (bucket), how much of it the microphone and the system audio each delivered (in steps of 10 %), and how long the microphone took to open (bucket). When less than 95 % was recorded, the crash report carries the same values.
 - `meeting.transcription_behind`: transcription could not keep up; engine, and how far into the meeting (bucket).
 - `meeting.transcription_unavailable`: a meeting's transcriber produced no text; engine, and a reason category (for example not enough memory, or no API key).
 - `audio.loopback_rate_mismatch`: system audio arrived at a different sample rate than announced (two rate labels).
