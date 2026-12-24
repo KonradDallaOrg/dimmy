@@ -371,8 +371,8 @@ silently dropped samples (the Mix AEC ring dropped ~60 % — see AUDIO-004).
   would be worse than the drop.
 - The time a microphone needs to open is not lost audio and is not counted:
   the clock runs from the stream's first callback (`capture::DictationClock`).
-  Measured 2026-12-24 on a Windows PC: 0.65 to 0.9 s with the machine idle, 2
-  to 3.9 s under load, all inside the OS call that builds the stream. Until
+  Measured 2026-12-24 on a Windows PC that was also rendering: usually 0.65
+  to 0.9 s, at worst 2 to 3.9 s, all inside the OS call that builds the stream. Until
   2026-12-24 it counted from the hotkey, so a short dictation with a slow
   microphone raised "may be dropping audio" (RUST-2D: 4.6 s of 6.2 s, of
   which 1.6 s was the device opening). What is said in that time IS missing
