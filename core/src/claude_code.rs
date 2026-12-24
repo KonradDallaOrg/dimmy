@@ -768,7 +768,8 @@ impl std::error::Error for ClaudeCodeError {}
 /// "… · Please run /login" are strings in the CLI itself.
 pub fn failure(said: &str, code: i32, stderr_excerpt: String) -> ClaudeCodeError {
     let s = said.to_ascii_lowercase();
-    if s.contains("limit reached")
+    // "Context limit reached" is a long prompt, not a spent plan.
+    if (s.contains("limit reached") && !s.contains("context"))
         || (s.contains("limit") && (s.contains("hit your") || s.contains("reached your")))
     {
         ClaudeCodeError::UsageLimit
@@ -1906,6 +1907,7 @@ Options:
                 "not_logged_in",
             ),
             ("other", "API Error: 500", "exit_nonzero"),
+            ("context", "Context limit reached", "exit_nonzero"),
         ] {
             let line = format!(
                 "{{\"type\":\"result\",\"is_error\":true,\"result\":\"{}\"}}\n",
