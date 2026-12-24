@@ -154,7 +154,7 @@ counts, durations or true/false. Free text is never sent.
 - `transcription.completed`: local or cloud, provider and engine (category), source (hotkey, file, meeting, pill), audio length, processing time, word count (the number only), language code, whether filler removal and AI cleanup ran, which pipeline (batch or streaming).
 - `transcription.failed`: provider and error category (for example `401`, `timeout`).
 - `transcription.cancelled`: audio length up to the cancel.
-- `dictation.capture_ratio`: how much of the recording time was actually captured (bucket) and the capture source.
+- `dictation.capture_ratio`: how much of the recording time was actually captured (bucket), the capture source, and how long the microphone took to open (bucket).
 - `llm.applied`: AI cleanup ran; provider, style, tone, processing time, success.
 - `llm.failed`: provider and error category.
 - `feature.hotkey_triggered`: the global hotkey started a recording.

@@ -357,7 +357,7 @@ does NOT alter validated dictations; it is a floor, not a quality knob.
 ### Capture-ratio invariant (BUG A)
 
 At dictation stop, `dimmy_stop_recording` compares captured audio seconds
-(`buffer.len() / rate`) to elapsed recording seconds (from a start `Instant`).
+(`buffer.len() / rate`) to the seconds the microphone was open.
 Mic-mode dictation should land ~100 %; a low ratio means the capture path
 silently dropped samples (the Mix AEC ring dropped ~60 % — see AUDIO-004).
 
@@ -369,8 +369,17 @@ silently dropped samples (the Mix AEC ring dropped ~60 % — see AUDIO-004).
   intentionally **WARN, not `assert!`** — a shortfall is device/load-dependent
   (a slow BT-HFP mic on a busy box), not a logic bug, and crashing over it
   would be worse than the drop.
-- The guard needs the start `Instant` that `dimmy_start_recording` stores
-  (`RECORDING_STARTED_AT`); without it nothing runs, so it is inert in the
+- The time a microphone needs to open is not lost audio and is not counted:
+  the clock runs from the stream's first callback (`capture::DictationClock`).
+  Measured 2026-12-24 on a Windows PC: 0.65 to 0.9 s with the machine idle, 2
+  to 3.9 s under load, all inside the OS call that builds the stream. Until
+  2026-12-24 it counted from the hotkey, so a short dictation with a slow
+  microphone raised "may be dropping audio" (RUST-2D: 4.6 s of 6.2 s, of
+  which 1.6 s was the device opening). What is said in that time IS missing
+  from the recording, so the hosts keep the pill dim until the core's
+  `dictation_mic_live` event. The time itself goes out as `mic_open_bucket`.
+- The guard needs the clock that `dimmy_start_recording` stores
+  (`DICTATION_CLOCK`); without it nothing runs, so it is inert in the
   `test-ffi` injection harness. The bucket arithmetic
   (`telemetry::sanitize::bucket_capture_ratio`) is unit-tested in
   `telemetry::events` (`capture_ratio_bucket_boundaries`).

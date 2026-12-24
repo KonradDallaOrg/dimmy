@@ -136,6 +136,9 @@ pub enum Event {
         ratio_bucket: &'static str,
         /// `mic` | `mix` — the capture source in effect for the recording.
         source: &'static str,
+        /// `lt_250` | `250_500` | `500_1000` | `1000_2000` | `ge_2000` |
+        /// `unknown`: ms from the request to the first samples.
+        mic_open_bucket: &'static str,
     },
 
     // ── LLM post-processing ──────────────────────────────────
@@ -827,13 +830,15 @@ mod tests {
         let e = Event::DictationCaptureRatio {
             ratio_bucket: "ge_95",
             source: "mic",
+            mic_open_bucket: "500_1000",
         };
         assert_eq!(e.name(), "dictation.capture_ratio");
         let p = e.properties();
         assert_eq!(p["ratio_bucket"], "ge_95");
         assert_eq!(p["source"], "mic");
-        // Only the two categorical fields — no counts, paths, or content.
-        assert_eq!(p.as_object().map(|o| o.len()), Some(2));
+        assert_eq!(p["mic_open_bucket"], "500_1000");
+        // Only the three categorical fields — no counts, paths, or content.
+        assert_eq!(p.as_object().map(|o| o.len()), Some(3));
     }
 
     #[test]

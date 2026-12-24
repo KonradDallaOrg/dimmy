@@ -118,12 +118,12 @@ fn realtime_model_for(configured: &str) -> String {
 /// read at the stop emit (where the streaming/chunked locals are out of scope).
 static DICTATION_ENGINE: Mutex<&'static str> = Mutex::new("batch");
 
-/// Wall-clock instant the current dictation recording started. Set in
-/// `dimmy_start_recording`, read + cleared in `dimmy_stop_recording` to
-/// compute the capture-ratio invariant (captured audio seconds vs elapsed
-/// recording seconds). Catches the class where the capture path silently
-/// drops audio (BUG A — the Mix AEC ring dropped ~60 %). See known-bugs.md.
-static RECORDING_STARTED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Clock of the current dictation. Set in `dimmy_start_recording`, read +
+/// cleared in `dimmy_stop_recording` to compute the capture-ratio invariant
+/// (captured audio seconds vs seconds the microphone was open). Catches the
+/// class where the capture path silently drops audio (BUG A — the Mix AEC
+/// ring dropped ~60 %). See known-bugs.md.
+static DICTATION_CLOCK: Mutex<Option<crate::capture::DictationClock>> = Mutex::new(None);
 
 /// Active meeting-mode session, if any. Independent of CHUNKED — the
 /// meeting flow runs its own audio capture (started via
@@ -1114,6 +1114,13 @@ pub extern "C" fn dimmy_start_recording() -> c_int {
     };
 
     *recording = true;
+    // Before the Start command: the audio thread may answer at once.
+    if let Ok(mut slot) = DICTATION_CLOCK.lock() {
+        *slot = Some(crate::capture::DictationClock::new(
+            dictation_id,
+            std::time::Instant::now(),
+        ));
+    }
 
     let selected_device = st.selected_device.lock().ok().and_then(|d| d.clone());
     // The mic cpal callback resamples to MEETING_CANONICAL_RATE (48 kHz)
@@ -1481,15 +1488,44 @@ pub extern "C" fn dimmy_start_recording() -> c_int {
         ));
     }
 
-    if let Ok(mut slot) = RECORDING_STARTED_AT.lock() {
-        *slot = Some(std::time::Instant::now());
-    }
-
     prewarm_claude_for_dictation(st);
 
     emit_event("recording_started", "{}");
     emit_dictation_phase("recording", dictation_id);
+    let owed = DICTATION_CLOCK
+        .lock()
+        .ok()
+        .and_then(|mut c| c.as_mut().and_then(|c| c.announce()));
+    if let Some(id) = owed {
+        emit_dictation_mic_live(id);
+    }
     0
+}
+
+/// The audio thread got the first samples of a microphone stream. Nothing
+/// to do outside a dictation (a meeting opens the same stream).
+pub(crate) fn dictation_mic_live(at: std::time::Instant) {
+    let id = DICTATION_CLOCK.lock().ok().and_then(|mut c| {
+        let clock = c.as_mut()?;
+        let id = clock.mic_live(at)?;
+        log(&format!(
+            "[StartRec] microphone live after {} ms",
+            clock.open_ms().unwrap_or(0)
+        ));
+        Some(id)
+    });
+    if let Some(id) = id {
+        emit_dictation_mic_live(id);
+    }
+}
+
+/// Once per dictation, after its `dictation_phase` "recording": from here on
+/// what the user says is recorded. Hosts dim the pill until it comes.
+fn emit_dictation_mic_live(id: u64) {
+    emit_event(
+        "dictation_mic_live",
+        &serde_json::json!({ "id": id }).to_string(),
+    );
 }
 
 /// Live typing stopped in the middle of a dictation (the realtime socket
@@ -1615,16 +1651,16 @@ pub extern "C" fn dimmy_stop_recording(out_buf: *mut c_char, buf_len: c_int) -> 
         emit_dictation_phase("finishing", dictation_id);
     }
 
-    // Consume the recording-start instant up front so it is cleared on EVERY
-    // exit path (the early returns below for empty/muted buffer must not leave
-    // a stale Instant for the next recording's capture-ratio to misread).
-    // Measured here it also excludes the stop-processing overhead, so it
-    // reflects the true recording duration. Used by the capture-ratio guard.
-    let recording_elapsed = RECORDING_STARTED_AT
-        .lock()
-        .ok()
-        .and_then(|mut s| s.take())
-        .map(|i| i.elapsed().as_secs_f64());
+    // Consume the dictation clock up front so it is cleared on EVERY exit
+    // path (the early returns below for empty/muted buffer must not leave a
+    // stale one for the next recording's capture-ratio to misread). Read here
+    // it also excludes the stop-processing overhead, so it reflects the true
+    // recording duration. Used by the capture-ratio guard.
+    let clock = DICTATION_CLOCK.lock().ok().and_then(|mut s| s.take());
+    let recording_elapsed = clock
+        .as_ref()
+        .map(|c| c.recorded_secs(std::time::Instant::now()));
+    let mic_open_ms = clock.and_then(|c| c.open_ms());
 
     // Wait briefly for audio samples to arrive if the stream just started.
     // The cpal stream can take 100-300ms to produce first samples after Start.
@@ -1800,7 +1836,7 @@ pub extern "C" fn dimmy_stop_recording(out_buf: *mut c_char, buf_len: c_int) -> 
         .map(|m| m.clone())
         .unwrap_or_else(|_| "cloud".to_string());
     // Capture-integrity invariant: how much audio did we actually capture vs
-    // how long the user recorded? Mic-mode dictation should land ~100 %; a
+    // how long the microphone was open? Mic-mode dictation should land ~100 %; a
     // low ratio means the capture path silently dropped samples (BUG A — the
     // Mix AEC ring dropped ~60 %). We WARN + emit telemetry rather than
     // `assert!`: a shortfall is device/load-dependent (a slow BT-HFP mic on a
@@ -1836,6 +1872,7 @@ pub extern "C" fn dimmy_stop_recording(out_buf: *mut c_char, buf_len: c_int) -> 
                 crate::telemetry::track(crate::telemetry::Event::DictationCaptureRatio {
                     ratio_bucket: crate::telemetry::sanitize::bucket_capture_ratio(ratio),
                     source,
+                    mic_open_bucket: crate::telemetry::sanitize::bucket_mic_open_ms(mic_open_ms),
                 });
             }
         }
@@ -2518,6 +2555,9 @@ pub extern "C" fn dimmy_cancel_recording() {
     retire_streamer();
     let cancelled = crate::capture::owner();
     crate::capture::release_dictation();
+    if let Ok(mut clock) = DICTATION_CLOCK.lock() {
+        *clock = None;
+    }
     emit_event("recording_cancelled", "{}");
     if let crate::capture::Owner::Dictation { id } = cancelled {
         emit_dictation_phase("idle", id);

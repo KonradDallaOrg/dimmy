@@ -1569,6 +1569,10 @@ final class AppState: ObservableObject {
     @Published var streamingDictation: Bool = false
     /// True once this session's segments were typed live; the final paste is skipped.
     var streamingDictationActive = false
+    /// False from the start of a dictation until its microphone delivers
+    /// sound. What is said before that is not recorded, so the pill must not
+    /// look ready. Mirror of Win `AppViewModel.MicLive`.
+    @Published var micLive: Bool = true
     @Published var audioDebugEnabled: Bool = false
     @Published var inputGain: Float = 0.5
 
